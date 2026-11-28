@@ -6,7 +6,7 @@
 | 上一版 | `0.1.1-rc8` |
 | 定位 | **发布候选**，不是生产版本。生产/现役仍是 rc2（公司机 3096）或 rc3（本机） |
 | 库结构 | schema **4** / backup format **4**，与 rc8 相同，**无迁移** |
-| 测试 | **346 项**（平台 A Linux 全绿 176.103s；平台 B 本人 Windows 11 / Py 3.13.11 真机全绿 176.258s。CI run 45812528363 跑的 345 项那一版，346 项尚未重跑 CI） |
+| 测试 | **346 项**（平台 A Linux 全绿 176.103s；平台 B 本人 Windows 11 / Py 3.13.11 真机全绿 176.258s。CI run 46184937497 也跑完 346 项全绿：py3.11 190.663s / py3.13 183.846s） |
 | 本轮性质 | 只修不重写：MCP 协议层换成官方 SDK + 未知审查身份失败关闭 |
 | 起点 | Codex 对 rc8 的第三方审计（`docs/AUDIT-CODEX-v0.1.1-rc8.md`，185 行） |
 
@@ -64,7 +64,7 @@
 | GUI 冒烟 | `tools/gui_smoke.py`（offscreen） | **9 / 9** |
 | 端到端 | `tools/e2e_loopback.py` | **22 / 22**（同机回环） |
 | MCP 真客户端 | `tests/test_v011_rc9_socket.py` | **9 / 9**（真 uvicorn + 官方 SDK） |
-| 平台 B | 本人 Windows 11 / Py 3.13.11 真机（346 全绿）+ GitHub Actions `windows-latest` × py3.11/3.13（345 那一版全绿）| 见 `TEST-REPORT` §5 |
+| 平台 B | 本人 Windows 11 / Py 3.13.11 真机（346 全绿）+ GitHub Actions `windows-latest` × py3.11/3.13（346 全绿）| 见 `TEST-REPORT` §5 |
 
 ---
 

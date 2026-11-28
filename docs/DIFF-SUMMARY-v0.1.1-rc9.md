@@ -358,7 +358,7 @@ def insert_executor(self, role, name, model):
 
 ---
 
-## 11. `tests/test_v011_rc9_socket.py`（新增 306 行 / 8 例）
+## 11. `tests/test_v011_rc9_socket.py`（新增 361 行 / 9 例）
 
 ### 11.1 真 uvicorn
 
@@ -388,7 +388,7 @@ class _Live:
 
 ```python
 async def go():
-    async with streamablehttp_client(live.url, headers=headers) as (r, w, _):
+    async with streamablehttp_client(live.url, headers=headers, httpx_client_factory=_no_proxy_factory) as (r, w, _):
         async with ClientSession(r, w) as sess:
             init = await sess.initialize()
             res = await sess.call_tool(tool, args)
@@ -398,6 +398,29 @@ return asyncio.run(go())
 ```
 
 `_flatten(exc)` 把 `ExceptionGroup` 摊平，否则断言里只能看到 unhandled errors in a TaskGroup，看不到真正原因。
+
+### 11.2.1 `_no_proxy_factory`：不吃系统代理（第 9 例的由来）
+
+```python
+def _no_proxy_factory(headers=None, timeout=None, auth=None):
+    import httpx
+    kw = {'trust_env': False}
+    if headers:
+        kw['headers'] = dict(headers)      # 必须自己转发，SDK 不会补，漏了全变 401
+    if timeout is not None:
+        kw['timeout'] = timeout
+    if auth is not None:
+        kw['auth'] = auth
+    return httpx.AsyncClient(**kw)
+```
+
+Windows 开着系统代理（`ProxyEnable=1` / `127.0.0.1:7890`）时，httpx **只看 `NO_PROXY` 环境变量**，
+不认 WinINET 的 `ProxyOverride`（那条 `127.*` 只对 IE/Edge/urllib 生效）。不加这个工厂，官方 SDK 会把
+回环请求丢给 Clash，拿到 502，8 项 socket 测试全红——产品没问题，是测试没隔离干净。
+
+第 9 例 `test_client_ignores_system_proxy` 做反向验证：把 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`
+（大小写共 6 个）临时指向 `http://127.0.0.1:9`，跑一轮 `council_list_tasks`，断言不是 `isError`。
+工厂万一漏掉 `kw = {'trust_env': False}`，这条必挂。
 
 ### 11.3 环境缺依赖时
 

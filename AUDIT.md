@@ -54,7 +54,7 @@
 | rc5 → rc6 的 schema 变化 | **无**：`SCHEMA_VERSION` 仍 4、`BACKUP_FORMAT_VERSION` 仍 4，没有新 `MIGRATIONS` 项；rc5 的库直接能用，不需要迁移，也不需要回滚（rc4 → rc5 那次加的 `executors.disabled_reason` 列 + `idx_executors_enabled` 索引、以及 BACKUP_FORMAT_VERSION 3 → 4 都已是历史） |
 | 测试总数 | **346** 项 |
 | 平台 A | Debian 12 / Python 3.11.2 / SQLite 3.40.1 → **346 项全绿**（`Ran 346 tests in 176.103s`，`OK (skipped=1)`，退出码 0） |
-| 平台 B | Windows，两条独立证据：① **真机**（本人 Windows 11 `10.0.26200` / Python 3.13.11 / SQLite 3.51.0）：`Ran 346 tests in 176.258s` + `OK (skipped=1)`，退出码 0，同机 `selfcheck` 16/16、`gui_smoke` 9/9；② **CI**（GitHub Actions `windows-latest`，Python 3.11 与 3.13 各一遍）跑的是 **345 项**那一版：py3.11 `178.800s`、py3.13 `198.766s`，均 `OK (skipped=1)`，五个 job 全 success（run `45812528363`）。**346 项这一版还没重跑 CI。** 唯一跳过的是 Windows 无 SIGINT 语义的 `test_graceful_shutdown_on_sigint`。**含 9 项真 socket 测试**（CI 那次是 8 项）——它们在 Windows 上要起真 uvicorn 进程并释放端口，是最容易挂的一类；真机上那 9 项第一次跑是全红的，根因是宿主开着系统代理而 httpx 不认 WinINET 的 `ProxyOverride`，已修见第 5 节。（rc8 那次 CI 第一次推翻「Windows 跑不了全量」这个错误口径，见第 4.4 节与第 7 节 Q11；rc9 第一次推挂在「边界自检」的凭据形态扫描上，见第 7 节 Q12） |
+| 平台 B | Windows，两条独立证据：① **真机**（本人 Windows 11 `10.0.26200` / Python 3.13.11 / SQLite 3.51.0）：`Ran 346 tests in 176.258s` + `OK (skipped=1)`，退出码 0，同机 `selfcheck` 16/16、`gui_smoke` 9/9；② **CI**（GitHub Actions `windows-latest`，Python 3.11 与 3.13 各一遍）：**346 项全绿**，py3.11 `Ran 346 tests in 190.663s`、py3.13 `183.846s`，均 `OK (skipped=1)`，五个 job 全 success（run `46184937497`）。此前 run `45812528363` 跑的是 345 项那一版（178.800s / 198.766s），也全绿。唯一跳过的是 Windows 无 SIGINT 语义的 `test_graceful_shutdown_on_sigint`。**含 9 项真 socket 测试**——它们在 Windows 上要起真 uvicorn 进程并释放端口，是最容易挂的一类；真机上那 9 项第一次跑是全红的，根因是宿主开着系统代理而 httpx 不认 WinINET 的 `ProxyOverride`，已修见第 5 节。（rc8 那次 CI 第一次推翻「Windows 跑不了全量」这个错误口径，见第 4.4 节与第 7 节 Q11；rc9 第一次推挂在「边界自检」的凭据形态扫描上，见第 7 节 Q12） |
 | 主语言 | Python 3（标准库 + FastAPI + PySide6） |
 | 许可证 | MIT |
 
@@ -293,14 +293,17 @@ run 45174755219（head fdd5c12，全部 5 个 job success）
   与 tools/gui_smoke.py（通过 9 项，失败 0 项）
 ```
 
-rc9 的 **345 项**同样由这条通道跑（run `45812528363`，head `8bd62b01`，五个 job 全 success）：
+rc9 的 **346 项**同样由这条通道跑（run `46184937497`，head `5f06003b0e`，五个 job 全 success）：
 
 ```
-  windows-latest / py3.11 → Ran 345 tests in 178.800s / OK (skipped=1)
-  windows-latest / py3.13 → Ran 345 tests in 198.766s / OK (skipped=1)
+  windows-latest / py3.11 → Ran 346 tests in 190.663s / OK (skipped=1)
+  windows-latest / py3.13 → Ran 346 tests in 183.846s / OK (skipped=1)
   两个 job 都随后跑了 tools/selfcheck.py（通过 16 项，失败 0 项）
   与 tools/gui_smoke.py（通过 9 项，失败 0 项）
 ```
+
+在此之前的那一版是 345 项（run `45812528363`，head `8bd62b01`，同样五个 job 全 success，
+178.800s / 198.766s）。差别只有第 9 项 socket 测试 `test_client_ignores_system_proxy`。
 
 第一次推（run `45811796405`）挂的不是测试，是「边界自检」——测试里那个假票据字面量
 命中了仓库自带的凭据形态正则。扫描规则是对的，改的是测试，详见第 7 节 Q12。
@@ -323,7 +326,7 @@ VPS → Windows 客户端 `100.64.0.11:3096`（Tailscale Serve，仅 tailnet，�
 | U2 | 开机自启 | 未注册；`tools/start-headless.ps1` 真机未跑通（`schtasks /TR` 嵌套引号报 `-2147467259`） | WMI 起的进程重启即消失 |
 | U3 | DSH MCP 连接导入 | 未导入（需人类授权） | 现在 DSH 尚未接上这个控制台 |
 | U4 | rc3 / rc4 / rc5 / rc6 跨机闭环 | 未重跑 | 跨机证据仍是 rc2 时期的 |
-| U5 | 平台 B 的完整回归 | **rc8 期已由 CI 承担**：`windows-latest` 上 Python 3.11 与 3.13 各跑一遍 322 项，两遍都是 `OK (skipped=1)`（183.951s / 197.687s），见第 4.4 节。**rc9 的 345 项也已由 CI 跑完**（run `45812528363`，Windows 两档都是 `OK (skipped=1)`，178.800s / 198.766s）；第 346 项（`test_client_ignores_system_proxy`）只在真机补跑过 | 覆盖的是 GitHub 托管 runner 的 Windows Server 镜像，不是用户那台装了 PySide6 6.12.0 的 Windows 11；GUI 冒烟在 runner 上通过，真窗口仍未人眼确认（U1） |
+| U5 | 平台 B 的完整回归 | **rc8 期已由 CI 承担**：`windows-latest` 上 Python 3.11 与 3.13 各跑一遍 322 项，两遍都是 `OK (skipped=1)`（183.951s / 197.687s），见第 4.4 节。**rc9 的 346 项已由 CI 跑完**（run `46184937497`，Windows 两档 `190.663s` / `183.846s`，均 `OK (skipped=1)`）；此前 run `45812528363` 的 345 项也全绿。另有一份本机 Windows 11 真机 346 项全绿（176.258s） | 覆盖的是 GitHub 托管 runner 的 Windows Server 镜像，不是用户那台装了 PySide6 6.12.0 的 Windows 11；GUI 冒烟在 runner 上通过，真窗口仍未人眼确认（U1） |
 | U9 | 平台 B 复跑新增用例 | **rc8 已做**（322 项两版本都跑完，含 rc7 的 28 项与 rc8 的 27 项）；**rc9 已做（真机）**——新增的 24 项（`test_v011_rc9.py` 15 + `test_v011_rc9_socket.py` 9）在本人 Windows 11 / Py 3.13.11 上随 346 项一起跑过，`Ran 346 tests in 176.258s / OK (skipped=1)`。socket 那 9 项起的是真 uvicorn 进程，Windows 上要盯端口释放与子进程编码 | rc9 的协议层修复在 Windows 上是否同样成立，目前无证据 |
 | U6 | 平台 B 静态检查 | **已补齐**：`pyflakes bigfish tools tests` 零输出（退出码 0，pyflakes 4.1.0）、`compileall -q` 退出码 0 | Windows 侧的名字类检查与平台 A 同口径 |
 | U7 | 类型检查（mypy / pyright） | 未接 | 只有 `compileall` 与 `pyflakes` 两道 |
@@ -367,11 +370,11 @@ rc6 新增的两条残余风险：
 
 ## 7. 请你重点看这几处（作者自认最可能还有问题的）
 
-下面 **10 条**是**作者自己怀疑的地方**，不是「已经确认没问题」。每条都附两轮处置标注：
+下面 **13 条**是**作者自己怀疑的地方**，不是「已经确认没问题」。每条都附两轮处置标注：
 rc5 那轮在标题上（【rc5 已修】/【rc5 部分解决】/【rc5 未改动】），rc6 那轮在每条末尾的「rc6 的处置」段
 （【rc6 已修】/【rc6 部分解决】/【rc6 未改动】）；标「仍有疑问」的请优先挑刺。
 
-**Q9 是 rc6 才出现的**——它是平台 B 首次真机跑时才暴露出来的两类 Windows 语义坑，不是设计时想到的问题。
+**Q9 / Q11 / Q13 都是「换一台机器才暴露」的**：Q9 是 rc6 的平台 B 首次真机、Q11 是 rc8 的 CI 首跑、Q13 是 rc9 的家庭 Windows 11 首跑（宿主开着系统代理）。三条都不是设计时想到的，拿到新环境以前根本照不出来。
 列在这里的意义是：既然 Linux 上 265 项全绿也照不出这两条，那同类的坑大概率还有，请你顺着这个方向继续挑。
 
 > 标注含义：【X 已修】= 这一条提出的问题在该版被正面解决并有单测；【X 部分解决】= 主要路径堵住了，
@@ -795,6 +798,31 @@ Codex 的审计第 6 条（【存疑】）指的就是这个。换成官方 SDK 
 （例如协议版本被硬编码成 `2025-03-26`）。SDK 的行为是**协商**——客户端要什么版本、在 `SUPPORTED_PROTOCOL_VERSIONS` 里就回什么。
 所以 `test_initialize_negotiates_protocol` 改成了双断言：官方客户端拿到的版本必须在支持列表内，
 且手工指名 `2025-03-26` 的请求必须原样回显。这是**语义更严**，不是放松。
+
+### Q13. 回环测试被宿主系统代理劫持：`httpx` 不认 Windows 的 `ProxyOverride`（本轮新发现）
+
+rc9 在本人 Windows 11 上首次跑就红了 7 项，全是 `test_v011_rc9_socket.py` 的 socket 用例，
+报 `502 Bad Gateway for url 'http://127.0.0.1:54775/mcp'`。产品侧毫无问题——**是测试没把自己隔离干净**：
+
+- 那台机器开着系统代理（注册表 `ProxyEnable=1` / `ProxyServer=127.0.0.1:7890`），
+  且 `ProxyOverride` 里明明写着 `127.*`。
+- `urllib.request.proxy_bypass('127.0.0.1')` 返回 **True**（它读注册表），
+  但 `httpx.Client()` 的 `_mounts` 里照样挂着代理 transport——**httpx 只看 `NO_PROXY` 环境变量**。
+- 于是官方 SDK 把回环请求丢给 Clash，Clash 连不上随机端口，回 502。
+
+**修法**（`tests/test_v011_rc9_socket.py`）：给 `streamablehttp_client` 传一个 `trust_env=False`
+的 httpx 客户端工厂 `_no_proxy_factory`，并补第 9 项 `test_client_ignores_system_proxy`：
+把 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`（大小写共 6 个）临时指向 `http://127.0.0.1:9`，
+跑一轮 `council_list_tasks`，断言不是 `isError`。工厂忘了 `trust_env=False` 这条必挂——
+反向验证做过：默认工厂 → `ConnectError: All connection attempts failed`，`_no_proxy_factory` → `isError=False`。
+
+**方法论**：
+
+1. 「在我这台机器上跑过」不等于「在别人那台机器上能跑」。宿主级设置（代理、DNS、防火墙、编码）都是隐式输入。
+2. 测试涉及回环地址时必须显式声明「不要代理」，不能指望 `127.*` 被自动豁免——豁免规则因库而异。
+3. 给 SDK 传自定义 `httpx_client_factory` 要自己转发 `headers`，SDK 不会补，漏了会全变 401（这个坑差点踩到）。
+4. 平台 B 的证据最好来自两台不同的机器：CI runner 没有代理，用户机器有代理，**两者覆盖的输入不同**。
+
 ## 8. 怎么跑起来
 
 ### Linux / macOS / WSL
@@ -837,7 +865,7 @@ python -m unittest tests.test_v011_rc6.TestCrossProcessLease -v   # rc6 的跨�
 【P2 级问题】（可维护性/文档，建议修）
 
 【对第 7 节 8 个疑问的逐条回答】
-Q1 ... Q12
+Q1 ... Q13
 
 【你认为还有哪些作者没想到的】
 ```
@@ -864,16 +892,16 @@ Q1 ... Q12
 | v0.1.1-rc3 | 状态机取消语义、恢复原子性、幂等并发、监听地址、凭据脱敏 | 129 |
 | v0.1.1-rc4 | 运行时所有权、库版本识别、恢复成对原子、审查绑定、多轮执行票、MCP 协议、端口预留 | 162 |
 | v0.1.1-rc5 | 恢复后授权作废（R1）、事件落库（R2）、撤评论边界（R3）、锁内时间戳（R4）、执行收据（R5）、审计白名单（R6）、跳板硬闸门（R7）、恢复期排空（R8）、密钥自愈（R9）；schema 3 → 4 | **244** |
-| **v0.1.1-rc9** | Codex 审计 AUDIT-RC8-01～06 收口：`/mcp` 传输层换官方 SDK（新增 `bigfish/mcp_adapter.py`，`server.py` 630 → 393 行）、未知 reviewer model 失败关闭（`DENIED_ROLE`）、注册入口与解析入口同源判定、鉴权失败改 HTTP 401、会话管理器每请求新建、维护期 MCP 前置 503；**schema 未变，仍 v4**；首次用官方 SDK 客户端走真实 socket 做兼容性测试 | **346** |
-| **v0.1.1-rc8** | 第六轮硬化：R7-01 Windows 同进程句柄竞态（`locks.py` 整段串行 + 异常关句柄）、R7-02 未知角色失败关闭（`DENIED_ROLE` 哨兵 + 鉴权拒绝 + 审计）、R8-01 控制台解码兜底（`run_capture()` 五编码）、R8-02 cp1252 编码兜底（新增 `bigfish/console.py`）、R8-03 心跳续租时钟粒度；**schema 未变，仍 v4**。平台 B 改由 GitHub Actions 承担，322 项首次两个平台都完整跑完 | **322** |
-| **v0.1.1-rc7** | Codex 审计 BFC-01～BFC-08 收口：`locks.py` 重写成单一内核对象（BFC-01）、MCP 字段级 `maxLength`（BFC-02）、`create_production_app` + 连接级回环闸门（BFC-03）、manifest 改 `credential_status` 枚举（BFC-04）、CLI 全分支关库（BFC-05）、`allowed-ports` 打预留端口（BFC-06）、`requirements.lock` + CI（BFC-07）、真实提交上打 tag（BFC-08）；另加手机端只读角色 `MOBILE_VIEWER`。**schema 未变，仍 v4** | **295** |
 | **v0.1.1-rc6** | Astra 审计 F-01～F-09 收口：维护模式 guard/锁原子化（F-01）、`restore_epoch` 读取修复（F-02）、密钥自愈失败拒绝启动（F-03）、CLI 端口预检前移（F-04）、GUI 停服确认（F-05）、跨进程恢复租约 `locks.py`（F-06）、审计包凭据声明诚实化（F-07）、`create_app` 边界写明（F-08）、请求体上限（F-09）；**schema 未变，仍 v4** | **265** |
+| **v0.1.1-rc7** | Codex 审计 BFC-01～BFC-08 收口：`locks.py` 重写成单一内核对象（BFC-01）、MCP 字段级 `maxLength`（BFC-02）、`create_production_app` + 连接级回环闸门（BFC-03）、manifest 改 `credential_status` 枚举（BFC-04）、CLI 全分支关库（BFC-05）、`allowed-ports` 打预留端口（BFC-06）、`requirements.lock` + CI（BFC-07）、真实提交上打 tag（BFC-08）；另加手机端只读角色 `MOBILE_VIEWER`。**schema 未变，仍 v4** | **295** |
+| **v0.1.1-rc8** | 第六轮硬化：R7-01 Windows 同进程句柄竞态（`locks.py` 整段串行 + 异常关句柄）、R7-02 未知角色失败关闭（`DENIED_ROLE` 哨兵 + 鉴权拒绝 + 审计）、R8-01 控制台解码兜底（`run_capture()` 五编码）、R8-02 cp1252 编码兜底（新增 `bigfish/console.py`）、R8-03 心跳续租时钟粒度；**schema 未变，仍 v4**。平台 B 改由 GitHub Actions 承担，322 项首次两个平台都完整跑完 | **322** |
+| **v0.1.1-rc9** | Codex 审计 AUDIT-RC8-01～06 收口：`/mcp` 传输层换官方 SDK（新增 `bigfish/mcp_adapter.py`，`server.py` 630 → 393 行）、未知 reviewer model 失败关闭（`DENIED_ROLE`）、注册入口与解析入口同源判定、鉴权失败改 HTTP 401、会话管理器每请求新建、维护期 MCP 前置 503；**schema 未变，仍 v4**；首次用官方 SDK 客户端走真实 socket 做兼容性测试 | **346** |
 
 详见 `CHANGELOG.md`（v0.1.1-rc6 段有逐条记录）、`docs/SECURITY-REVIEW-v0.1.1-rc5.md`、
 `docs/FIX-MATRIX-v0.1.1-rc4.md`、`docs/DIFF-SUMMARY-v0.1.1-rc4.md`。
 rc7 的证据在 `CHANGELOG.md` 的 rc7 段、`tests/test_v011_rc7.py`（28 项）与本文件第 7 节 Q3/Q9.2/Q10。
 rc8 的证据在 `CHANGELOG.md` 的 rc8 段、`tests/test_v011_rc8.py`（27 项）、`docs/TEST-REPORT-v0.1.1-rc8.md` §5（第一次 CI 两处失败原文）与本文件第 4.4 节。
-rc9 的证据在 `CHANGELOG.md` 的 rc9 段、`tests/test_v011_rc9.py`（15 项）、`tests/test_v011_rc9_socket.py`（9 项）、`docs/TEST-REPORT-v0.1.1-rc9.md`、`docs/DIFF-SUMMARY-v0.1.1-rc9.md` 与本文件第 7 节 Q12。
+rc9 的证据在 `CHANGELOG.md` 的 rc9 段、`tests/test_v011_rc9.py`（15 项）、`tests/test_v011_rc9_socket.py`（9 项）、`docs/TEST-REPORT-v0.1.1-rc9.md`、`docs/DIFF-SUMMARY-v0.1.1-rc9.md` 与本文件第 7 节 Q12/Q13。
 rc6 也没有单独的 `docs/` 专档，证据散在 `CHANGELOG.md`、`tests/test_v011_rc6.py` 与第 4 节。
 
 ---

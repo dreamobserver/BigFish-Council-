@@ -138,10 +138,10 @@
 | 矩阵 | `os = [ubuntu-latest, windows-latest]` × `python = [3.11, 3.13]` |
 | 步骤 | pyflakes → compileall → Unit tests → Self check |
 | 依赖 | py3.11 用 `requirements.lock`，其余用 `requirements.txt` |
-| CI 结果 | **五个 job 全 success**（run `45812528363`），但那是 **345 项**那一版；346 这一版尚未重跑 CI |
+| CI 结果 | **五个 job 全 success**（run `46184937497`，346 项）：py3.11 `Ran 346 tests in 190.663s`、py3.13 `183.846s`，均 `OK (skipped=1)` |
 | 真机结果 | 2026-11-28 在本人 Windows 11 真机上 `Ran 346 tests in 176.258s` / `OK (skipped=1)`，见 §5.1 |
 
-### 5.1 CI 运行记录（345 项）与 346 项真机补跑
+### 5.1 CI 运行记录（345 → 346）与 346 项真机补跑
 
 第一次推（run `45811796405`，head `44c12510`）挂的是 **「边界自检」**，不是测试：
 
@@ -172,6 +172,18 @@ tests/test_v011_rc9_socket.py:272:            headers = {"Authorization": "***"}
 **那次 CI 跑的是 345 项**（`test_v011_rc9_socket.py` 当时 8 项），含 8 项真 socket 测试——
 它们在 Windows 上要起真 uvicorn 进程并释放端口，是最容易挂的一类，过了。
 
+第四次推（run `46184937497`，head `5f06003b0e`）补上第 9 项之后，**五个 job 全 success，346 项**：
+
+| job | 结果 |
+|---|---|
+| 边界自检 | success |
+| ubuntu-latest / py3.11 | success |
+| ubuntu-latest / py3.13 | success |
+| windows-latest / py3.11 | `Ran 346 tests in 190.663s` / `OK (skipped=1)` |
+| windows-latest / py3.13 | `Ran 346 tests in 183.846s` / `OK (skipped=1)` |
+
+日志归档 `ci-run46184937497-windows-py311.txt` 与 `ci-run46184937497-windows-py313.txt`。
+
 #### 5.1.1 346 项：本人 Windows 11 真机补跑（2026-11-28）
 
 后来在第 9 项 socket 测试里发现一个**只在这类机器上才暴露**的问题：Windows 开着系统代理
@@ -194,9 +206,9 @@ tests/test_v011_rc9_socket.py:272:            headers = {"Authorization": "***"}
 | `tools/gui_smoke.py` | 通过 9 项，失败 0 项（`QT_QPA_PLATFORM=offscreen`）|
 | 系统代理 | `ProxyEnable=1` / `127.0.0.1:7890`（即上面那个坑的真实环境）|
 
-**结论：rc9 的 346 项在 Windows 真机上也全绿。** 但这一版还没重跑 GitHub Actions——
-CI 上最近一次绿的是 345 项。两者差异仅为一条测试（`test_client_ignores_system_proxy`），
-它跑在 CI 的 Linux/Windows runner 上同样成立，但仍属「待重跑确认」，不作已完成计。
+**结论：rc9 的 346 项在 Windows 真机上也全绿。** 这一版随后也重跑了 GitHub Actions
+（run `46184937497`，五个 job 全 success，346 项），所以平台 B 现在有两条独立证据：
+真机（Py 3.13.11）与 CI（`windows-latest` 的 Py 3.11 / 3.13）。
 ### 5.2 历史：rc8 期 CI 暴露的两个真问题（作为「CI 有意义」的证据）
 
 rc8 第一次推 CI 时 `windows-latest` 红了 3 项，全是编码/超时，**不是安全逻辑**：
@@ -215,7 +227,7 @@ rc8 第一次推 CI 时 `windows-latest` 红了 3 项，全是编码/超时，**
 | --- | --- | --- |
 | 测试总数 | 322 | **346**（+24） |
 | 平台 A | 322 全绿 | **346 全绿（176.103s）** |
-| 平台 B | CI windows-latest 322 全绿 | **CI 345 全绿**（178.800s / 198.766s）+ **Windows 11 真机 346 全绿**（176.258s）|
+| 平台 B | CI windows-latest 322 全绿 | **CI 346 全绿**（190.663s / 183.846s）+ **Windows 11 真机 346 全绿**（176.258s）|
 | 平台 C（公司机） | 未跑 | **未跑**（本机 Windows 11 台式机已跑，公司笔记本离线） |
 | MCP 覆盖手法 | FastAPI `TestClient`（自己测自己） | **真 uvicorn + 官方 SDK 客户端** |
 | 静态检查 | pyflakes 零输出 | 同 |
@@ -227,7 +239,7 @@ rc8 第一次推 CI 时 `windows-latest` 红了 3 项，全是编码/超时，**
 
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
-| 平台 B 346 项 | **已做（真机）** | 本人 Windows 11 / Py 3.13.11 上 `Ran 346 tests in 176.258s` + `OK (skipped=1)`，见 §5.1.1；CI 上绿的是 345 项那一版 |
+| 平台 B 346 项 | **已做（真机 + CI）** | 真机：本人 Windows 11 / Py 3.13.11 `Ran 346 tests in 176.258s` + `OK (skipped=1)`（§5.1.1）；CI：run `46184937497` 两档 `190.663s` / `183.846s` 均 `OK (skipped=1)`（§5.1）|
 | 平台 C 公司机 Py3.14.6 | **未跑** | 公司笔记本 Tailscale 离线；本轮跑的是家里台式机 |
 | GUI 真窗口 | **未做** | 只有 offscreen 9/9；托盘、最小化、退出确认需要人点 |
 | 跨设备 MCP 闭环 | **未做** | rc2 时期曾 11/11，本轮未重跑 |
