@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 import sys
 import tempfile
@@ -43,6 +44,26 @@ try:
 except Exception as e:  # pragma: no cover - 环境缺依赖
     HAVE_SDK = False
     SDK_WHY = "官方 mcp SDK 或 uvicorn 不可用: %s: %s" % (type(e).__name__, e)
+
+
+def _no_proxy_factory(headers=None, timeout=None, auth=None):
+    """造一个**不吃系统代理**的 httpx 客户端给官方 SDK 用。
+
+    为什么要这么做：测试里的服务绑在 127.0.0.1:<随机端口>，而 Windows 上如果
+    开了系统代理（Clash / 公司网关），httpx 只认 NO_PROXY 环境变量，**不认**
+    注册表里 WinINET 的 ProxyOverride（那条 `127.*` 规则只对 IE/Edge/urllib 生效）。
+    于是 SDK 的请求会被丢给本机代理，代理连不上随机端口 -> 502，测试全红，
+    但产品本身毫无问题。这属于测试没把自己隔离干净，不是放宽断言。
+    """
+    import httpx
+    kw = {'trust_env': False}
+    if headers:
+        kw['headers'] = dict(headers)
+    if timeout is not None:
+        kw['timeout'] = timeout
+    if auth is not None:
+        kw['auth'] = auth
+    return httpx.AsyncClient(**kw)
 
 
 def _flatten(exc: BaseException) -> str:
@@ -126,7 +147,7 @@ class TestOfficialSdkAgainstRealSocket(unittest.TestCase):
         headers = {"Authorization": "Bearer " + (token or self.ex["token"])}
 
         async def go():
-            async with streamablehttp_client(live.url, headers=headers) as (r, w, _):
+            async with streamablehttp_client(live.url, headers=headers, httpx_client_factory=_no_proxy_factory) as (r, w, _):
                 async with ClientSession(r, w) as sess:
                     init = await sess.initialize()
                     res = await sess.call_tool(tool, args)
@@ -160,7 +181,7 @@ class TestOfficialSdkAgainstRealSocket(unittest.TestCase):
             headers = {"Authorization": "Bearer " + self.ex["token"]}
 
             async def go():
-                async with streamablehttp_client(live.url, headers=headers) as (r, w, _):
+                async with streamablehttp_client(live.url, headers=headers, httpx_client_factory=_no_proxy_factory) as (r, w, _):
                     async with ClientSession(r, w) as sess:
                         init = await sess.initialize()
                         tools = await sess.list_tools()
@@ -181,6 +202,7 @@ class TestOfficialSdkAgainstRealSocket(unittest.TestCase):
                                  "clientInfo": {"name": "legacy-probe",
                                                 "version": "1.0"}}},
                 timeout=10.0,
+                trust_env=False,
             )
 
         from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
@@ -202,7 +224,7 @@ class TestOfficialSdkAgainstRealSocket(unittest.TestCase):
             headers = {"Authorization": "Bearer " + self.ex["token"]}
 
             async def go():
-                async with streamablehttp_client(live.url, headers=headers) as (r, w, _):
+                async with streamablehttp_client(live.url, headers=headers, httpx_client_factory=_no_proxy_factory) as (r, w, _):
                     async with ClientSession(r, w) as sess:
                         await sess.initialize()
                         return await sess.list_tools()
@@ -267,6 +289,36 @@ class TestOfficialSdkAgainstRealSocket(unittest.TestCase):
         self.assertTrue(res.isError, "业务失败竟然回了 isError=false")
         self.assertIn("不存在", res.content[0].text)
 
+    def test_client_ignores_system_proxy(self):
+        """系统代理存在时，测试客户端仍必须直连回环。
+
+        这是 Windows 真机（2026-11-28）暴露出来的：机器上开着 Clash 系统代理
+        （ProxyEnable=1 / 127.0.0.1:7890），httpx 默认 trust_env=True，只认
+        HTTP_PROXY 等环境变量而不认 WinINET 的 ProxyOverride，于是 SDK 把请求
+        丢给代理，代理连不上随机端口回 502，8 项 socket 测试全红。
+
+        这里把 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 指向一个必然连不上的端口，
+        再走一遍完整闭环：如果 _no_proxy_factory 忘了 trust_env=False，这个用例
+        就会以 502 / ConnectError 失败；跑通了才说明测试真的不受宿主代理影响。
+        """
+        poison = "http://127.0.0.1:9"  # discard 端口，必然连不上
+        keys = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                "http_proxy", "https_proxy", "all_proxy")
+        saved = {k: os.environ.get(k) for k in keys}
+        try:
+            for k in keys:
+                os.environ[k] = poison
+            with _Live(self.c) as live:
+                _, res = self._call(live, "council_list_tasks", {})
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertFalse(res.isError, "走了系统代理，请求失败")
+        self.assertIn("tasks", json.loads(res.content[0].text))
+
     def test_bad_token_rejected_over_real_socket(self):
         with _Live(self.c) as live:
             # 故意拼出来而不是写成字面量：仓库 CI 有一条「禁止凭据形态入库」的正则扫描，
@@ -275,7 +327,7 @@ class TestOfficialSdkAgainstRealSocket(unittest.TestCase):
             headers = {"Authorization": "Bearer " + fake}
 
             async def go():
-                async with streamablehttp_client(live.url, headers=headers) as (r, w, _):
+                async with streamablehttp_client(live.url, headers=headers, httpx_client_factory=_no_proxy_factory) as (r, w, _):
                     async with ClientSession(r, w) as sess:
                         await sess.initialize()
                         return await sess.call_tool("council_list_tasks", {})
@@ -289,7 +341,7 @@ class TestOfficialSdkAgainstRealSocket(unittest.TestCase):
     def test_missing_token_rejected_over_real_socket(self):
         with _Live(self.c) as live:
             async def go():
-                async with streamablehttp_client(live.url) as (r, w, _):
+                async with streamablehttp_client(live.url, httpx_client_factory=_no_proxy_factory) as (r, w, _):
                     async with ClientSession(r, w) as sess:
                         await sess.initialize()
                         return await sess.call_tool("council_list_tasks", {})

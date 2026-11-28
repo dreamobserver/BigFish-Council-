@@ -16,8 +16,8 @@ Windows 本地控制中心 + Tailscale 私网 + VPS DSH 执行器。
 > - **R9-03 / R9-04（P2）** 用 `Route` 替代 `Mount`（精确路径不再先回 307）；维护期改成 `503 + Retry-After: 15`，执行器不会把「有响应」误当成「票到手了」。
 > - **AUDIT-RC8-03（发布流程）** rc8 的 tag 落在**无父提交**上（每版都在公开副本里 `git init` 单提交 `push -f`）。rc9 起改为在已有远端历史上**线性追加**提交，`git diff v0.1.1-rc8 v0.1.1-rc9` 从此可用。历史三个 tag 无法补救（改写会让已发布附件哈希失效），在此记录分界点。
 >
-> **测试从 322 项涨到 345 项**，v0.1.0 的 21 项原样在位，无删除、无跳过、无放宽断言（唯一被改的旧断言 `selfcheck.py` 的 `st == 200` → `401` 是修对了缺陷本身）。
-> 平台 A（Debian 12 / Python 3.11.2）**345 项全绿**：`Ran 345 tests in 175.583s` + `OK (skipped=1)`。
+> **测试从 322 项涨到 346 项**，v0.1.0 的 21 项原样在位，无删除、无跳过、无放宽断言（唯一被改的旧断言 `selfcheck.py` 的 `st == 200` → `401` 是修对了缺陷本身）。
+> 平台 A（Debian 12 / Python 3.11.2）**346 项全绿**：`Ran 346 tests in 176.103s` + `OK (skipped=1)`。
 > 平台 B 由 GitHub Actions 的 `windows-latest` 承担，详见 [docs/TEST-REPORT-v0.1.1-rc9.md](docs/TEST-REPORT-v0.1.1-rc9.md) §5。
 >
 > **rc9 仍是发布候选，不是生产版。** 还欠：公司机（Windows 11 / Python 3.14.6）真机复跑、GUI 真窗口验收、跨设备 MCP 闭环重跑、exe 打包。详见 [AUDIT.md](AUDIT.md) §5 与 [docs/DELIVERY-v0.1.1-rc9.md](docs/DELIVERY-v0.1.1-rc9.md) §6。
@@ -258,10 +258,10 @@ BFC_BASE_URL=http://100.64.0.11:3096 BFC_TOKEN=<执行器 token> \
 | `build.ps1` | PyInstaller 打包脚本 |
 | `docs/DELIVERY-v0.1.1.md` | **本版交付说明：逐阶段的改动/测试/迁移/回滚/未完成** |
 | `docs/AUDIT-CODEX-v0.1.1-rc8.md` | **rc9 的起点：Codex 对 rc8 的第三方审计原文（六条意见，185 行）** |
-| `docs/DELIVERY-v0.1.1-rc9.md` | **rc9 交付说明：MCP 换官方 SDK、审查身份失败关闭、345 项证据、仍需人工四项** |
+| `docs/DELIVERY-v0.1.1-rc9.md` | **rc9 交付说明：MCP 换官方 SDK、审查身份失败关闭、346 项证据、仍需人工四项** |
 | `docs/FIX-MATRIX-v0.1.1-rc9.md` | **rc9 修复总表：AUDIT-RC8-01/02/03/04/05/06 + R9-01～R9-04，逐条给文件行号、回归测试与状态** |
 | `docs/DIFF-SUMMARY-v0.1.1-rc9.md` | **rc9 代码 Diff 摘要（按文件给真实代码片段，含 mcp_adapter.py 全貌）** |
-| `docs/TEST-REPORT-v0.1.1-rc9.md` | **rc9 测试报告：345 项逐文件统计、新增 23 项逐条、测试质检、平台 B** |
+| `docs/TEST-REPORT-v0.1.1-rc9.md` | **rc9 测试报告：346 项逐文件统计、新增 24 项逐条、测试质检、平台 B** |
 | `docs/SECURITY-REVIEW-v0.1.1-rc9.md` | **rc9 安全复审：审查身份提权、401 语义、维护期 503、残余风险 R1–R8** |
 | `docs/MIGRATION-v0.1.1-rc9.md` | rc8 → rc9 迁移（schema 未变，但三处语义变化要查） |
 | `docs/ROLLBACK-v0.1.1-rc9.md` | rc9 → rc8 回滚步骤、风险与「只回滚一部分」的路径 |
@@ -310,7 +310,7 @@ cd D:\BigFishCouncil\bigfish-council
 .\.venv\Scripts\python.exe -m unittest discover -s tests -t . -v
 ```
 
-**345 个用例**（v0.1.0 原有 21 项全部保留，逐版累加，无 skip / 无 expectedFailure）
+**346 个用例**（v0.1.0 原有 21 项全部保留，逐版累加，无 skip / 无 expectedFailure）
 
 | 文件 | 数量 | 覆盖 |
 | --- | --- | --- |
@@ -348,7 +348,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe tools\gui_smoke.py
 ```
 
-平台 A（Debian 12 / Python 3.11.2 / SQLite 3.40.1）**rc9 的 345 项全绿**（实测 `Ran 345 tests in 175.583s` + `OK (skipped=1)`，退出码 0）。
+平台 A（Debian 12 / Python 3.11.2 / SQLite 3.40.1）**rc9 的 346 项全绿**（实测 `Ran 346 tests in 176.103s` + `OK (skipped=1)`，退出码 0）。
 平台 B 由 GitHub Actions 的 `windows-latest` × Python 3.11 / 3.13 承担，每次推送都重跑；rc8 期第一次推 CI 就在 Windows 上暴露了两个真缺陷（cp1252 编码崩溃、时钟粒度误判），修完五个 job 全绿——这条通道是有效的。
 平台 C（公司机 Windows 11 / Python 3.14.6）rc8 之后未复跑，机器 Tailscale 离线。
 结果见 [AUDIT.md](AUDIT.md) §4 与 [CHANGELOG.md](CHANGELOG.md)。
@@ -372,7 +372,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 2. **完整备份数据目录**（含 `secrets\ticket.key`）；
 3. 换代码；
 4. 首次启动自动迁移：schema 1 → 2 → 3 → 4，全部只 ADD COLUMN + 建表建索引，不重建表；
-5. 跑 `python -m unittest discover -s tests -t .`，期望 `Ran 345 tests` + `OK`。
+5. 跑 `python -m unittest discover -s tests -t .`，期望 `Ran 346 tests` + `OK`。
 
 **rc6 → rc7 没有 schema 变化**（SCHEMA_VERSION 仍 4、BACKUP_FORMAT_VERSION 仍 4）：
 rc6 只改行为，数据库不用迁移。新增的磁盘痕迹只有租约文件：
@@ -414,7 +414,7 @@ rc6 只改行为，数据库不用迁移。新增的磁盘痕迹只有租约文�
 
 - 升级前先确认没有第二个 GUI 实例开着数据库（`os.replace` 在 Windows 上会因文件占用失败）；
 - 密钥文件权限走 `icacls`（不是 chmod），首次创建时会自动收紧；
-- **Windows 侧 rc7 已跑通**：`Ran 294 tests in 74.232s` + `OK (skipped=1)`，退出码 0（Python 3.14.6 / SQLite 3.50.4；rc6 那次是 265 项全绿 59.975s）。该结果对应 294 项那一版，收尾新增的第 295 项未重跑。rc8 的 322 项由 GitHub Actions 跑过两遍全绿；**rc9 的 345 项在 Windows 上也全绿了**（CI run `45812528363`，py3.11 `178.800s`、py3.13 `198.766s`，均 `OK (skipped=1)`）。
+- **Windows 侧 rc7 已跑通**：`Ran 294 tests in 74.232s` + `OK (skipped=1)`，退出码 0（Python 3.14.6 / SQLite 3.50.4；rc6 那次是 265 项全绿 59.975s）。该结果对应 294 项那一版，收尾新增的第 295 项未重跑。rc8 的 322 项由 GitHub Actions 跑过两遍全绿；**rc9 的 346 项在 Windows 真机上也全绿了**（本人 Windows 11 / Py 3.13.11，`Ran 346 tests in 176.258s` + `OK (skipped=1)`，同机 selfcheck 16/16、gui_smoke 9/9）。CI 上最近绿的仍是 **345 项**那一版（run `45812528363`，py3.11 `178.800s`、py3.13 `198.766s`），346 项尚未重跑 CI。
   rc4 的 162 项、rc5 的 244 项、rc6 的 265 项在 Windows 上都属于未验证，升级到新机器后先跑一遍自检再上业务；
 - **Windows 的恢复锁分支（msvcrt）已在真机跑过**：POSIX 走 fcntl/flock，Windows 走 64 槽位模型
   （`SLOTS = 64`，每个写者锁 1 字节，恢复端一次锁整段）；rc7 的 6 项 `TestLeaseAtomicity`（含 1 项 subprocess 起真独立进程）

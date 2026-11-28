@@ -51,24 +51,25 @@ Starlette 的 `redirect_slashes` 会先回 307，官方客户端不跟。`Route`
 
 ### 验证
 
-- 平台 A：`Ran 345 tests in 175.583s` / `OK (skipped=1)` / 退出码 0。
+- 平台 A：`Ran 346 tests in 176.103s` / `OK (skipped=1)` / 退出码 0。
 - `tools/selfcheck.py` 16/16（含改后的 401 断言）；`tools/gui_smoke.py` 9/9；`tools/e2e_loopback.py` 22/22。
 - `pyflakes bigfish tools tests` 零输出；`compileall` 通过。
-- **平台 B 已回填**：CI run `45812528363` 五个 job 全 success，`windows-latest` 上 py3.11
-  `Ran 345 tests in 178.800s`、py3.13 `Ran 345 tests in 198.766s`，均 `OK (skipped=1)`；
+- **平台 B**：CI run `45812528363` 五个 job 全 success，`windows-latest` 上 py3.11
+  `Ran 345 tests in 178.800s`、py3.13 `Ran 345 tests in 198.766s`，均 `OK (skipped=1)`（那一版是 345 项）；
   两个 job 随后 `selfcheck` 16/16、`gui_smoke` 9/9。新增的 8 项真 socket 测试在 Windows 上也过了
   ——那一类要在 Windows 上起真 uvicorn 进程并释放端口，是最容易挂的。
 - 第一次推（run `45811796405`）挂的是「边界自检」：测试里那个假票据字面量（`bfc_` 与 `ex_` 拼出来的串）
   正好匹配仓库自带的「禁止凭据形态入库」正则。**扫描规则没错，改的是测试**（拆成三段拼接）。
 
 
-测试 322 → **345**（新增 23 项：`test_v011_rc9.py` 15 + `test_v011_rc9_socket.py` 8）。v0.1.0 的 21 项原样在位。
+测试 322 → **346**（新增 24 项：`test_v011_rc9.py` 15 + `test_v011_rc9_socket.py` 9）。v0.1.0 的 21 项原样在位。
 
 **schema 未变（仍 v4）**，数据库不需要迁移，回滚也不需要降级。
 
 ### 仍未做
 
-- 平台 B（Windows）345 项复跑、GUI 真窗口人工验收、跨设备 MCP 闭环重跑、exe 打包——都还是空的。
+- GUI 真窗口人工验收、跨设备 MCP 闭环重跑、exe 打包——都还是空的。
+- 346 项这一版还没重跑 GitHub Actions（CI 上最近绿的是 345 项）。
 - `AUDIT-RC8-03`（rc8 tag 落在无父提交上）：历史提交补救不了，rc9 起改在真实线性历史上打 tag。
 - `AUDIT-RC8-04`（移动端口径）：核对后确认 `docs/ARCHITECTURE-FUTURE.md:889` 已写「apk — 未实现」，
   README/CHANGELOG 也没有夸大说法，**只补了一句口径**，没改代码。

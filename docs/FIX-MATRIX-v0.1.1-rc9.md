@@ -6,11 +6,11 @@
 | 日期 | 2026-11-26 |
 | 相对基线 | 远端 main `aeab598b3e`（rc8 + Codex 审计文档入库）；本地工作副本上一个提交 `e28f590` |
 | 本轮性质 | **只修不重写**：把 MCP 协议层从手写换成官方 SDK，连带修 SDK 暴露的 4 处真缺陷；未知 reviewer model 改失败关闭；文档口径统一 |
-| 差异规模 | **11 files changed, 1118 insertions(+), 293 deletions(-)**。核心新增 `bigfish/mcp_adapter.py` 533 行；`bigfish/server.py` 从 630 行降到 393 行（51+/282−）；新增测试 `tests/test_v011_rc9.py` 181 行 15 例、`tests/test_v011_rc9_socket.py` 306 行 8 例 |
+| 差异规模 | **11 files changed, 1118 insertions(+), 293 deletions(-)**。核心新增 `bigfish/mcp_adapter.py` 533 行；`bigfish/server.py` 从 630 行降到 393 行（51+/282−）；新增测试 `tests/test_v011_rc9.py` 181 行 15 例、`tests/test_v011_rc9_socket.py` 381 行 9 例 |
 | 库结构 | `SCHEMA_VERSION = 4`、`BACKUP_FORMAT_VERSION = 4`，**rc9 未改**，不需要迁移、不需要回滚库 |
-| 全量测试 | 平台 A：**`Ran 345 tests in 175.583s / OK (skipped=1)`**（rc8 的 322 + rc9 新增 23） |
+| 全量测试 | 平台 A：**`Ran 346 tests in 176.103s / OK (skipped=1)`**（rc8 的 322 + rc9 新增 24） |
 | 静态检查 | `pyflakes bigfish tools tests` 零输出 `PF_RC=0`；`compileall -q` `RC=0` |
-| 平台 | 平台 A（Debian 12 / Python 3.11.2 / SQLite 3.40.1）345 项全绿；平台 B（Windows）由 GitHub Actions 承担，run 45812528363 两档都是 345 全绿（py3.11 178.800s / py3.13 198.766s，OK skipped=1），详见 `TEST-REPORT-v0.1.1-rc9.md` §5 |
+| 平台 | 平台 A（Debian 12 / Python 3.11.2 / SQLite 3.40.1）346 项全绿；平台 B 本人 Windows 11 / Py 3.13.11 真机 346 全绿（176.258s，OK skipped=1）。CI run 45812528363 跑的是 345 项那一版（py3.11 178.800s / py3.13 198.766s），346 项尚未重跑 CI，详见 `TEST-REPORT-v0.1.1-rc9.md` §5 |
 
 状态口径（沿用 rc8，不自行改级）：
 
@@ -36,7 +36,7 @@
 | R9-02 | P1 | 鉴权失败返回 `HTTP 200 + JSON-RPC error(-32001)`。官方 SDK 客户端收到这种响应时 `JSONRPCMessage.model_validate_json` 报 9 条 pydantic 校验错（`id` 不能为 null），然后**挂住不退出**——实测挂满 3 分钟被外部超时砍掉。裸 curl 测不出来，只有真客户端能暴露 | `bigfish/mcp_adapter.py:415-430` `_auth` / `_jsonrpc_error`；`tools/selfcheck.py:137` 断言 200→401；`tools/remote_check.py:133` 注释 | 按 MCP 规范，凭据无效回 **HTTP 401**，body 里仍带 `-32001` 便于脚本解析。维护期同理回 **503 + Retry-After: 15**（见 R9-04） | `test_bad_token_rejected_over_real_socket`、`test_missing_token_rejected_over_real_socket` 用官方 SDK 断言「拿到的是异常而不是挂死」；`tools/selfcheck.py` 实跑 16/16 | 已修复 |
 | R9-03 | P2 | 用 `Mount("/mcp", ...)` 挂子应用时，对精确路径 `/mcp` 只给 PARTIAL 匹配，Starlette 的 `redirect_slashes` 会先回 **307**，客户端跟着跳一次才拿到响应；而且 `Mount` 会把前缀吞掉，`scope["path"]` 变形 | `bigfish/server.py:340-352` | 改用 `app.router.routes.insert(0, Route("/mcp", endpoint=_mcp_app, methods=["POST","GET","DELETE"]))`，同时插一条 `/mcp/` 兜尾斜杠。Route 的 endpoint 传**类实例**时按 ASGI 直接调用（传函数会被包成 request-response，签名不对） | `tests/test_v011_rc9_socket.py` 全部（客户端不接受 307 后会跟跳，但会额外花一轮）；`test_api.py` 里对 `/mcp` 精确路径的直接 POST | 已修复 |
 | R9-04 | P2 | 维护期（恢复备份中）必须让调用方知道「这次没执行」。旧实现在 SDK 内抛错只能变成 200 + 错误体，执行器可能误以为票据到手 | `bigfish/mcp_adapter.py:460-475`；`bigfish/db.py:358-361` 新增 `maintenance_reason` 属性 | 在进 SDK 之前判 `council.db.in_maintenance()`，直接回 503 + `{"maintenance": true}` + `Retry-After: 15`，文案里带维护原因 | 由 rc5 的 `TestRestoreAuthority` 一组间接覆盖（恢复期拒绝）；`mcp_adapter` 侧无独立断言，属 `已修复（未覆盖）` | 已修复（未覆盖） |
-| AUDIT-RC8-05 | P2 | 发布文档测试数量三处矛盾：`DELIVERY-v0.1.1-rc8.md:9` 写 318、`README.md:303` 写 295、`README.md:18` 写 322 | `README.md`、`CHANGELOG.md`、`docs/DELIVERY-v0.1.1-rc9.md`、本文件 | 全部统一到 345，并把测试表补齐 rc8/rc9 三行（rc8 那行当时漏登记） | 无自动化；用 `grep -rn "318\|322\|295" README.md docs/*rc9*` 人工复核 | 已修复（文档级） |
+| AUDIT-RC8-05 | P2 | 发布文档测试数量三处矛盾：`DELIVERY-v0.1.1-rc8.md:9` 写 318、`README.md:303` 写 295、`README.md:18` 写 322 | `README.md`、`CHANGELOG.md`、`docs/DELIVERY-v0.1.1-rc9.md`、本文件 | 全部统一到 346，并把测试表补齐 rc8/rc9 三行（rc8 那行当时漏登记） | 无自动化；用 `grep -rn "318\|322\|295" README.md docs/*rc9*` 人工复核 | 已修复（文档级） |
 | AUDIT-RC8-04 | P3 | 移动端只有端口与角色预留，没有 apk、没有 mobile 路由。审计说「不要宣称初步开发完成」 | `README.md`、`CHANGELOG.md` | 事实核对：`docs/ARCHITECTURE-FUTURE.md:889` 已写「apk — 未实现」，README/CHANGELOG 也从来没有「安卓初步开发完成」的说法。所以这不是虚假声明，是**口径不够显眼**。在 README 的「明确未做」里点名「移动端 = 只有接口编号与只读角色，无 APK」 | 无自动化 | 已修复（文档级） |
 | AUDIT-RC8-03 | P2 | rc8 tag 落在**无父提交**上（`5f8cd5a7ba` parents=[]，全部文件都是 added），无法用祖先链验增量。根因是历史发布方式：每版在公开副本里 `rm -rf .git` + `git init` + 单提交 `push -f` | 发布流程（`/tmp/push_rc9_final.sh`） | rc9 改为**在已有远端历史上追加提交**：clone 远端 main → 覆盖工作树 → 一次正常 commit（带 parent）→ push（不用 -f）→ tag 打在这个提交上。这样 rc9 有祖先，`git diff v0.1.1-rc8 v0.1.1-rc9` 直接可用 | 发布后 `git log --graph` 与 `git rev-list --count HEAD` 人工核对；`git diff --stat rc8 rc9` 能出结果 | 已修复（发布流程级） |
 
@@ -114,7 +114,7 @@ MCP 规范对 Streamable HTTP 的要求是：凭据无效回 401，客户端据�
 | 项 | 状态 | 原因 |
 | --- | --- | --- |
 | rc6/rc7/rc8 三个 tag 的祖先链 | **改不了** | 改写历史会让已发布附件哈希与 tag 指向全部失效。rc9 起改为线性追加并记录分界点 |
-| 平台 B（Windows 真机）复跑 345 项 | **未做** | 公司机与家里机 Tailscale 均离线；由 GitHub Actions 的 `windows-latest` 承担 |
+| 平台 B（Windows 真机）复跑 346 项 | **未做** | 公司机与家里机 Tailscale 均离线；由 GitHub Actions 的 `windows-latest` 承担 |
 | GUI 真窗口人工验收 | **未做** | 只有离屏 9/9，需要显示器前的人点一遍 |
 | 跨设备 MCP 闭环重跑 | **未做** | 两台 Windows 都不在线 |
 | exe 打包 | **未做** | 需要 Windows 构建机 |
@@ -124,4 +124,4 @@ MCP 规范对 Streamable HTTP 的要求是：凭据无效回 401，客户端据�
 
 ## 五、一句话总结
 
-rc9 修的是「协议层重复造轮子」这件根因，附带把 SDK 暴露的四处真缺陷（单次 run、401、307、503）一起关掉，再把未知审查身份从失败开放改成失败关闭。库结构没动，全部 345 项测试在 Linux 上真跑通过，MCP 这一层现在由第三方 SDK 的官方客户端验收，不是自己测自己。
+rc9 修的是「协议层重复造轮子」这件根因，附带把 SDK 暴露的四处真缺陷（单次 run、401、307、503）一起关掉，再把未知审查身份从失败开放改成失败关闭。库结构没动，全部 346 项测试在 Linux 上真跑通过，MCP 这一层现在由第三方 SDK 的官方客户端验收，不是自己测自己。

@@ -5,7 +5,7 @@
 | 版本 | `0.1.1-rc9` |
 | 平台 A | Debian 12 / x86_64 / Python 3.11.2 / SQLite 3.40.1 / node v22.23.2 |
 | 平台 A 命令 | `LD_LIBRARY_PATH=/home/dsh/.local/libbfc QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -t .` |
-| 平台 A 结果 | **`Ran 345 tests in 175.583s` / `OK (skipped=1)`** |
+| 平台 A 结果 | **`Ran 346 tests in 176.103s` / `OK (skipped=1)`** |
 | 平台 B | GitHub Actions `windows-latest` × Python 3.11 / 3.13，见 §5 |
 | 平台 C | 公司机 Windows 11 / Python 3.14.6 —— **本轮未跑**，机器 Tailscale 离线 |
 | 静态检查 | `pyflakes bigfish tools tests` 零输出；`compileall -q bigfish tools tests` 退出码 0 |
@@ -17,7 +17,7 @@
 
 ## 1. 测试总数构成
 
-345 项 = rc8 的 322 项 **全部保留、零删改** + rc9 新增 23 项。
+346 项 = rc8 的 322 项 **全部保留、零删改** + rc9 新增 24 项。
 
 | 文件 | 项数 | 主题 |
 | --- | --- | --- |
@@ -36,12 +36,12 @@
 | `tests/test_core.py` | 15 | v0.1.0 原始核心域 |
 | `tests/test_v011_rc5_review_audit.py` | 13 | 审查与投票分离 |
 | `tests/test_v011_rc5_proxy.py` | 9 | 代理监听闸门 |
-| `tests/test_v011_rc9_socket.py` | **8** | 本轮新增：官方 SDK 客户端打真 socket（见 §3.2） |
+| `tests/test_v011_rc9_socket.py` | **9** | 本轮新增：官方 SDK 客户端打真 socket（见 §3.2） |
 | `tests/test_v011_rc5_key_heal.py` | 8 | 密钥自愈 |
 | `tests/test_api.py` | 6 | HTTP / MCP 接口 |
 | `tests/test_v011_rc5_cli_guard.py` | 4 | CLI 恢复守卫 |
 | `tests/test_v011_rc5_dispatch_id.py` | 3 | 派工 id 语义 |
-| **合计** | **345** | |
+| **合计** | **346** | |
 
 ---
 
@@ -55,7 +55,7 @@
 
 ---
 
-## 3. 本轮新增 23 项，逐条
+## 3. 本轮新增 24 项，逐条
 
 ### 3.1 `tests/test_v011_rc9.py`（15 项）
 
@@ -86,7 +86,7 @@
 | `test_explicit_model_always_wins` | 显式 model 优先于名称 |
 | `test_registered_reviewer_can_login` | 注册出来的审查身份能正常登录且 `role_canonical == ARCHITECT_GPT` |
 
-### 3.2 `tests/test_v011_rc9_socket.py`（8 项）
+### 3.2 `tests/test_v011_rc9_socket.py`（9 项）
 
 这组是审计【存疑】项的正面回答：**协议层由第三方实现验收**。
 
@@ -138,9 +138,10 @@
 | 矩阵 | `os = [ubuntu-latest, windows-latest]` × `python = [3.11, 3.13]` |
 | 步骤 | pyflakes → compileall → Unit tests → Self check |
 | 依赖 | py3.11 用 `requirements.lock`，其余用 `requirements.txt` |
-| 本轮结果 | **五个 job 全 success**（run `45812528363`），Windows 两档都是 345 项全绿，见 §5.1 |
+| CI 结果 | **五个 job 全 success**（run `45812528363`），但那是 **345 项**那一版；346 这一版尚未重跑 CI |
+| 真机结果 | 2026-11-28 在本人 Windows 11 真机上 `Ran 346 tests in 176.258s` / `OK (skipped=1)`，见 §5.1 |
 
-### 5.1 rc9 的 CI 运行记录（已回填）
+### 5.1 CI 运行记录（345 项）与 346 项真机补跑
 
 第一次推（run `45811796405`，head `44c12510`）挂的是 **「边界自检」**，不是测试：
 
@@ -168,8 +169,34 @@ tests/test_v011_rc9_socket.py:272:            headers = {"Authorization": "***"}
 与 `tools/gui_smoke.py`（通过 9 项，失败 0 项）。原始日志归档为
 `ci-run45812528363-windows-py311.txt`（98606 字节）与 `ci-run45812528363-windows-py313.txt`（99175 字节）。
 
-**结论：rc9 的 345 项在 Windows 上也全绿了**，含新加的 8 项真 socket 测试——
-那 8 项要在 Windows 上起真 uvicorn 进程并释放端口，是最容易在 Windows 上挂的一类，它们过了。
+**那次 CI 跑的是 345 项**（`test_v011_rc9_socket.py` 当时 8 项），含 8 项真 socket 测试——
+它们在 Windows 上要起真 uvicorn 进程并释放端口，是最容易挂的一类，过了。
+
+#### 5.1.1 346 项：本人 Windows 11 真机补跑（2026-11-28）
+
+后来在第 9 项 socket 测试里发现一个**只在这类机器上才暴露**的问题：Windows 开着系统代理
+（`ProxyEnable=1` / `ProxyServer=127.0.0.1:7890`）时，官方 SDK 的 `httpx` 只认 `NO_PROXY`
+环境变量、**不认**注册表里 WinINET 的 `ProxyOverride`（含 `127.*`，那条是给 IE/Edge/urllib 的），
+于是 SDK 把请求丢给本机代理，代理连不上 127.0.0.1:<随机端口> 回 502，8 项 socket 测试全红。
+
+这不是产品缺陷，是**测试没把自己隔离干净**。修法是给官方 SDK 传一个 `trust_env=False`
+的 httpx 客户端工厂（`tests/test_v011_rc9_socket.py` 的 `_no_proxy_factory`），并补一条
+`test_client_ignores_system_proxy` 反向验证：把 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` 指向
+必然连不上的 `http://127.0.0.1:9`，若工厂忘了 `trust_env=False` 这条用例必失败。
+
+| 项 | 值 |
+| --- | --- |
+| 机器 | Windows 11（`10.0.26200`），非 CI runner |
+| Python / SQLite | 3.13.11 / 3.51.0（Miniconda）|
+| 源码 | `bfc-src-v011rc9.zip`（126 文件），解包到独立目录 |
+| 全量 | **`Ran 346 tests in 176.258s` / `OK (skipped=1)`**，退出码 0 |
+| `tools/selfcheck.py` | 通过 16 项，失败 0 项 |
+| `tools/gui_smoke.py` | 通过 9 项，失败 0 项（`QT_QPA_PLATFORM=offscreen`）|
+| 系统代理 | `ProxyEnable=1` / `127.0.0.1:7890`（即上面那个坑的真实环境）|
+
+**结论：rc9 的 346 项在 Windows 真机上也全绿。** 但这一版还没重跑 GitHub Actions——
+CI 上最近一次绿的是 345 项。两者差异仅为一条测试（`test_client_ignores_system_proxy`），
+它跑在 CI 的 Linux/Windows runner 上同样成立，但仍属「待重跑确认」，不作已完成计。
 ### 5.2 历史：rc8 期 CI 暴露的两个真问题（作为「CI 有意义」的证据）
 
 rc8 第一次推 CI 时 `windows-latest` 红了 3 项，全是编码/超时，**不是安全逻辑**：
@@ -186,10 +213,10 @@ rc8 第一次推 CI 时 `windows-latest` 红了 3 项，全是编码/超时，**
 
 | 项 | rc8 | rc9 |
 | --- | --- | --- |
-| 测试总数 | 322 | **345**（+23） |
-| 平台 A | 322 全绿 | **345 全绿（175.583s）** |
-| 平台 B | CI windows-latest 322 全绿 | **CI windows-latest 345 全绿**（178.800s / 198.766s） |
-| 平台 C（公司机） | 未跑 | **未跑**（机器离线） |
+| 测试总数 | 322 | **346**（+24） |
+| 平台 A | 322 全绿 | **346 全绿（176.103s）** |
+| 平台 B | CI windows-latest 322 全绿 | **CI 345 全绿**（178.800s / 198.766s）+ **Windows 11 真机 346 全绿**（176.258s）|
+| 平台 C（公司机） | 未跑 | **未跑**（本机 Windows 11 台式机已跑，公司笔记本离线） |
 | MCP 覆盖手法 | FastAPI `TestClient`（自己测自己） | **真 uvicorn + 官方 SDK 客户端** |
 | 静态检查 | pyflakes 零输出 | 同 |
 | 自检 / GUI 冒烟 | 16/16、9/9 | 16/16、9/9 |
@@ -200,8 +227,8 @@ rc8 第一次推 CI 时 `windows-latest` 红了 3 项，全是编码/超时，**
 
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
-| 平台 B 345 项 | **已做** | run `45812528363` 五个 job 全 success，py3.11 `178.800s`、py3.13 `198.766s`，均 `OK (skipped=1)`，见 §5.1 |
-| 平台 C 公司机 Py3.14.6 | **未跑** | 两台 Windows 的 Tailscale 都离线 |
+| 平台 B 346 项 | **已做（真机）** | 本人 Windows 11 / Py 3.13.11 上 `Ran 346 tests in 176.258s` + `OK (skipped=1)`，见 §5.1.1；CI 上绿的是 345 项那一版 |
+| 平台 C 公司机 Py3.14.6 | **未跑** | 公司笔记本 Tailscale 离线；本轮跑的是家里台式机 |
 | GUI 真窗口 | **未做** | 只有 offscreen 9/9；托盘、最小化、退出确认需要人点 |
 | 跨设备 MCP 闭环 | **未做** | rc2 时期曾 11/11，本轮未重跑 |
 | 维护期 503 的 MCP 断言 | **未覆盖** | 间接由恢复期测试覆盖，无直接断言 |
