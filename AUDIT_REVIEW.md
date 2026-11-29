@@ -1,3 +1,93 @@
+# rc10 发布复核与下一步
+
+2026-11-30，基线为 `v0.1.1-rc10`（`1786a105`）。rc9 发现的三处产品问题和两处重复工作都已修正。下一轮只需补强一条真实页面用例，防止审批队列再次漏项。[rc10 修复矩阵](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/docs/FIX-MATRIX-v0.1.1-rc10.md) · [上轮审计原始提交](https://github.com/dreamobserver/BigFish-Council-/commit/d55e2a45ca5173b48c64d9a0a299a58913d85561)
+
+## 独立核验
+
+| 核验对象 | 结果 |
+| --- | --- |
+| 最终发布附件 | 下载的 ZIP 为 994,951 字节，SHA-256 为 `ead876d5f65c1cef2f6a5e671cfa491b9749f63bd6cf7320daca68afbba63b77`。展开的 135 个文件全部匹配清单的 SHA-256 和标签树的 Git blob。树共 136 个文件，含清单自身。[发布页](https://github.com/dreamobserver/BigFish-Council-/releases/tag/v0.1.1-rc10) · [清单](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/SHA256SUMS) |
+| Windows，Python 3.13.11 | 在上述附件上独立运行，`Ran 367 tests in 185.156s / OK (skipped=1)`，退出码 0。366 项通过，1 项 Unix SIGINT 用例按平台跳过。随后运行自检 16/16、离屏 GUI 9/9。维护者原始 Windows 日志为 172.637 秒，对应本地较早的夹具；本次复跑覆盖了最终夹具。 |
+| CI 与标签 | 第三轮只有 Windows / Python 3.11 的单测步骤失败。夹具修订后的 `46255197567` 和标签提交上的 `46255977488` 都是 5/5 成功。rc10 标签有父提交 `c1d7ed8e`，rc8 标签仍指向原根提交 `5f8cd5a7`。[失败记录](https://github.com/dreamobserver/BigFish-Council-/actions/runs/46252774564) · [夹具修订后 CI](https://github.com/dreamobserver/BigFish-Council-/actions/runs/46255197567) · [最终提交 CI](https://github.com/dreamobserver/BigFish-Council-/actions/runs/46255977488) |
+
+## 审批页还缺的一条回归保障
+
+`ApprovalPage.refresh()` 已把状态筛选交给 SQL。时间戳修订也成立：待审批任务固定为 1000，201 条草稿依次为 1001 到 1201，旧查询的前 200 项必然都是草稿。`assertNotIn` 在提交前后一致。真实页面测试单独传了 `_seed(60)`，61 条记录全部落在窗口内，因此无法区分筛选发生在分页前还是分页后。[页面](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/bigfish/gui.py#L841) · [夹具改动](https://github.com/dreamobserver/BigFish-Council-/commit/0f84ccd3f9) · [页面测试](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/tests/test_v011_rc10.py#L342)
+
+用临时 SQLite 库和真实离屏页面，仅在测试进程内把 `ApprovalPage.refresh` 换回 rc9 方法，结果如下。每次使用独立的回环端口。
+
+| 页面实现 | 随包的三项审批测试 | 真实页面使用 201 条草稿 |
+| --- | --- | --- |
+| rc10，先过滤再分页 | 3/3 通过 | 通过，显示目标任务 |
+| rc9，先取 200 条再过滤 | 3/3 通过 | 按预期失败，页面遗漏目标任务 |
+
+**给执行者的最小改动**：在 `test_gui_approval_page_shows_it` 复用夹具已有的默认数量，保留当前的页面断言。
+
+```diff
+-        t = self._seed(60)
++        t = self._seed()
+```
+
+验收时沿用上表两个页面实现，要求旧实现红、现实现绿。同步更正测试报告第 96 行及 AUDIT Q14 对这几条用例的描述：旧写法反例检验数据是否能暴露问题，核心查询用例检验 SQL 筛选，真实页面的大数据量用例才能发现页面调用方式回退。审批页这项已有足够的产品实现，无需引入分页组件或新的查询层。[测试报告](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/docs/TEST-REPORT-v0.1.1-rc10.md#L96) · [Q14](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/AUDIT.md#L895)
+
+时间精度也应按实际运行时记录。本次 Windows / Python 3.13.11 的 `time.get_clock_info("time")` 报告 `GetSystemTimePreciseAsFileTime()`，标称分辨率为 100 ns。可验证的失效条件是多条记录同一时间，次排序键为随机生成的任务 ID。若恰好 202 条时间全同且 ID 排名均匀，目标进入前 200 的概率为 200/202，约 99%。只有部分记录同时时，概率随并列组变化。第三轮 CI 的实际并列数量和失败频率未知。[排序查询](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/bigfish/core.py#L370) · [任务 ID](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/bigfish/core.py#L323)
+
+## 上轮问题的收尾
+
+- 旧页面投票与评论现在传入已加载的版本。写事务拒绝过期输入，页面提示后刷新到当前版本，回归用例检查 v2 的票数。[GUI 保存](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/bigfish/gui.py#L719) · [事务内检查](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/bigfish/core.py#L529) · [真实页面用例](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/tests/test_v011_rc10.py#L147)
+- 恢复失败检查已覆盖连接重开失败、租约重取失败、维护状态和锁释放。监控页单次刷新及 REST、MCP 复用轻量状态查询也已落地。保留现有事务、租约与官方 MCP SDK。[恢复测试](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/tests/test_v011_rc10.py#L195) · [监控用例](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/tests/test_v011_rc10.py#L367) · [REST](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/bigfish/server.py#L379) · [MCP](https://github.com/dreamobserver/BigFish-Council-/blob/1786a10594906ed81af722964d2450f523553d34/bigfish/mcp_adapter.py#L225)
+
+---
+
+以下为 rc9、rc5 的历史审计，按各段所列版本阅读。
+
+# BigFish Council rc9 验证复核与开发交接
+
+2026-11-29，复核 `main` 的 `4f34311f`。此前 rc6 清单中的 Windows 完整回归、跨进程锁验证和 MCP 协议对接已有新证据。下一轮优先修议事页的版本归属和数据库恢复失败的收尾，再接通审批页已有的 SQL 筛选。
+
+## 哪些验证已经完成
+
+| 证据来源 | 结果 | 覆盖范围 |
+| --- | --- | --- |
+| 大肥鱼的家庭 Windows 11，Python 3.13.11 | 原始日志为 `Ran 346 tests in 176.258s / OK (skipped=1)`。自检 16/16，离屏 GUI 9/9，三项退出码均为 0 | 原始 GUI 日志的“待审批任务被识别”读取了核心业务状态。切页检查每页访问一次。[测试报告](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/docs/TEST-REPORT-v0.1.1-rc9.md#L187) · [GUI 冒烟断言](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/tools/gui_smoke.py) |
+| 本次独立 Windows 复跑 | Python 3.13.11，`Ran 346 tests in 180.577s / OK (skipped=1)`。345 项通过，1 项 Unix SIGINT 退出语义用例在 Windows 跳过。 | `bigfish/`、`tests/`、`tools/` 的 47 个文件逐一匹配远程 Git blob，本机使用临时数据库与回环端口。 |
+| GitHub Actions | 此提交 5 个任务全部成功 | Ubuntu 和 Windows 各跑 Python 3.11、3.13，另有一项仓库边界检查。[CI 记录](https://github.com/dreamobserver/BigFish-Council-/actions/runs/46214629321) |
+| 大肥鱼的跨设备 MCP 记录 | A 的心跳重放成功，随后超时进入 `BLOCKED`。B、C 确认取消后进入 `CANCELLED`，其中 C 使用 DSH 原生连接器 | 以上来自维护者记录。本次独立运行限于本机。`completed → SUBMITTED` 有本机真实 socket 用例。跨设备正常完成、公司机 Python 3.14.6、真窗口交互和 exe 安装仍待验。[跨设备记录](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/docs/CROSS-HOST-MCP-LOOP-rc9.md#L92) · [本机正常回传](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/tests/test_v011_rc9_socket.py#L239) |
+
+上次把 rc6 测试等待归因于 `Content-Length` 的结论缺少对照证据，撤回。rc9 的系统代理隔离修复有专门的真实 socket 用例，适用于该版 SDK 客户端。rc6 那次等待的成因仍未知。[代理回归测试](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/tests/test_v011_rc9_socket.py#L292)
+
+## 下一轮按这个顺序改
+
+| 优先级 | 本次在 rc9 观察到的行为 | 最小修改与验收 |
+| --- | --- | --- |
+| 1 · 审查票和草稿 | 同一任务第二次刷新议事页即报 `expected 3, got 2`。另外，打开 v1、在另一入口更新为 v2、从原编辑器保存，实测数据库中的批准票记为 v2，保存后的刷新才报错。|`_loaded` 统一保存任务和版本，按模型分别保存两个编辑器的文字。评论与投票都传入已加载版本。最小做法是传 `version=loaded_version`，沿用核心已有的历史意见规则。若产品要求改版后重新审查，则在写事务内拒绝旧版提交并保留草稿。两种做法均须保证 v2 有效票数保持 0。用真实页面覆盖二次刷新、切任务及外部改版。[草稿与加载](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/gui.py#L613) · [保存](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/gui.py#L698) · [业务写入](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/core.py#L489) |
+| 1 · 恢复后的可写状态 | 临时库故障注入有三种结果。安装新密钥失败时，旧密钥和快照后新增的标记任务均恢复。替换后两次重开连接都失败时，维护标志已清除，普通查询却报数据库已关闭。重新取得写者租约失败时，恢复仍返回 `restored=True`。 | 在现有错误列表记录回滚重开失败。租约重取失败须保留维护状态并返回明确错误。若文件已切换，说明当前生效的备份和密钥和恢复服务的下一步，避免操作员盲目重试。保留成功回滚用例，再分别断言两条失败路径的返回值、维护标志和读写行为。[回滚与租约收尾](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/backup.py#L624) |
+| 2 · 审批队列 | 先创建一条待审批任务，再创建 201 条草稿。核心筛选能查到该任务，真实审批页显示空待办。 | 页面直接传 `statuses=`，让 SQLite 先过滤再分页。用同一组数据断言页面列表里含目标 ID。若同类待办本身超过 200，再加翻页。[页面](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/gui.py#L819) · [已有查询](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/core.py#L350) |
+| 3 · 状态轮询 | 对同一条有一次运行记录的任务，REST 与 MCP 的状态处理函数各执行 7 次 SELECT。已有轻量查询只执行 1 次，三者均读到 `RUNNING`。 | 两个入口复用 `get_task_status_row()`，保留已有字段和错误协议。覆盖已分配、未分配、其他执行器和不存在四种情况。[REST](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/server.py#L363) · [MCP](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/mcp_adapter.py#L220) · [轻量查询](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/core.py#L374) |
+
+审批页可以直接复用现有实现。下段可替换页面里的列表推导，原来的分页大小和排序由 `list_tasks` 负责。
+
+```python
+rows = self.win.council.list_tasks(
+    statuses=(S.PENDING_APPROVAL, S.REVIEW_PASSED, S.BLOCKED, S.SUBMITTED)
+)
+```
+
+监控页还有一处可单独删掉的重复工作。`MainWindow.goto("monitor")` 先按通用逻辑调用 `page.refresh()`，随后在监控页分支再次调用同一方法。删去后一个分支，用一次页面切换断言只刷新一次即可。[切页入口](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/gui.py#L1223) · [监控刷新](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/gui.py#L938)
+
+## rc6 建议到 rc9 如何取舍
+
+- **GUI 与 CLI 已共享初始化。** 两端都调用 `runtime.open_council()` 创建同一套数据库与业务对象。审批在现有写事务内核对版本，`Database.tx()` 已处理嵌套保存点与回滚。当前页面漏传版本，修复点在提交参数和对应断言。保留现有模块边界。[公共入口](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/runtime.py#L11) · [CLI](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/cli.py#L28) · [GUI](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/gui.py#L1399) · [审批事务](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/core.py#L698) · [数据库事务](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/db.py#L483)
+
+- **保留现有 MCP SDK 和数据库租约。** rc9 已由官方 SDK 承担传输，已有真客户端和跨机记录。跨进程锁现在也有独立子进程用例，Windows 句柄另有 100 轮并发回归。恢复收尾的两处失败可以在现有函数中修复，新增锁管理器或重写 MCP 都会扩大验证范围。[SDK 适配](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/mcp_adapter.py#L385) · [子进程用例](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/tests/test_v011_rc7.py#L165) · [并发回归](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/tests/test_v011_rc8.py#L94)
+- **继续复用状态机、事务、审计列白名单。** 审计包已有 `pattern-scrubbed-unverified` 声明。审批队列、草稿归属和状态轮询可以在各自现有入口修复，无需新增 ORM、通用状态机或第二套服务层。[审计包声明](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/backup.py#L221)
+- **低优先级项随相关改动处理。** GUI 暂停失败时按进入前的状态接回服务和信号连接。整理结果回传中已被前置检查拒绝的 `BLOCKED` 分支前，保留原错误语义。这些项目不阻塞前两项修复。[暂停服务](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/gui.py#L1235) · [状态检查](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/core.py#L952) · [结果回传](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/bigfish/core.py#L1070)
+- **交接以可观察结果为准。** 给二审者的材料只需受影响的函数、一个修前失败的用例和修后结果。已有 CI、跨设备日志和 [rc8 独立审计](https://github.com/dreamobserver/BigFish-Council-/blob/4f34311f28ddab1ef3f06c3f428210bbc003b801/docs/AUDIT-CODEX-v0.1.1-rc8.md) 可直接复用。没有按仓库或任务拆分的用量明细，无法把账单月的 token 总量归给本项目。
+
+---
+
+以下保留 rc5 审计原文，其中的版本和测试数字均指当时的审计基线。
+
 # BigFish Council v0.1.1-rc5 — 独立代码审计与修复记录
 
 - 审计基线：main @ c6d663d
