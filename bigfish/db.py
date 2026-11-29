@@ -534,14 +534,19 @@ class Database:
         所以它调 close(release_lease=False)，否则中途会把自己锁在门外。
         """
         with self._lock:
-            if getattr(self, "_closed", False):
-                return
+            already = getattr(self, "_closed", False)
             self._closed = True
             if release_lease:
+                # RC10-FIX-1：即使连接早已关闭，也要把写者租约放开。
+                # 原来这里「已关闭就直接 return」，会让恢复失败（连接被关、
+                # 重开又失败）之后重抢回来的租约永远不放——POSIX 上无声，
+                # Windows 上是实打实的文件占用，测试目录都删不掉。
                 try:
                     self._lease.release()
                 except Exception:            # pragma: no cover
                     pass
+            if already:
+                return                   # 连接本身已经关过，不必重复关
             try:
                 self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except sqlite3.DatabaseError:

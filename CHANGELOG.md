@@ -40,15 +40,31 @@ GUI 把页面加载时的版本号随票提交，被拒后自动刷新页面。
 - 监控页切入时刷新两次 → 删掉 `goto()` 里 monitor 的第二次 `page.refresh()`。
 - 状态轮询跑 6 条 SQL → REST 与 MCP 都改走 `get_task_status_row()`（1 条 SQL），所有权判定保留。（探针实测：`get_task` 是 one=3 + query=3，`get_task_status_row` 是 one=1 + query=0。）
 
+### RC10-FIX-1：恢复失败后仍占着写者租约（CI 抓出来的）
+
+推到 CI 之后 windows-latest 两个 job 同时失败，失败点在 `tearDown` 而不是断言：
+
+```text
+PermissionError: [WinError 32] The process cannot access the file because
+it is being used by another process: ...\council.db.access.lock
+```
+
+两处叠加：`Database.close()` 第一行「已关闭就 return」，连租约释放一起跳过；`restore_bundle()` 的 `finally` 无条件 `resume_lease()`，即使库根本没能重开。于是恢复失败后连接关着、租约却被抢回来，再没人放得掉。
+
+POSIX 上 `flock` 跟进程走，删目录也不检查；Windows 上 `msvcrt` 的槽位锁是实打实的文件占用，`shutil.rmtree` 当场报 32。**这就是「只在 Linux 跑通」会漏掉的那类缺陷。**
+
+改法：`close()` 先放租约、再看连接是否已关（已关就只补释放）；`finally` 里库没打开时不再抢租约，直接判 `'数据库连接未打开'` 并保留维护态。
+
+新增 2 项测试（失败后不占租约 / `close` 必放租约），已反向验证：撤掉修复这两条当场变红。
 ### 验证
 
-- 新增 `tests/test_v011_rc10.py` **19 项**（旧页面投票 6 / 真窗口 1 / 恢复失败态 6 / 审批页 3 / 去重 3）。
-- 全量 **Ran 365 tests / OK (skipped=1)**，退出码 0。
+- 新增 `tests/test_v011_rc10.py` **21 项**（旧页面投票 6 / 真窗口 1 / 恢复失败态 8 / 审批页 3 / 去重 3）。
+- 全量 **Ran 367 tests / OK (skipped=1)**，退出码 0。
 - schema 未变（仍 v4），无迁移。
 
 ### 仍未做
 
-- 公司笔记本（Py 3.14.6）真机复跑 365 项；CI 双平台回归。
+- 公司笔记本（Py 3.14.6）真机复跑 367 项；CI 上修复后的 367 项复核（第一轮 CI 两个 Windows job 各挂 1 项，即 RC10-FIX-1）。
 - GUI 真窗口人工验收、exe 打包、跨设备 MCP 闭环在 rc10 上重跑。
 
 ---

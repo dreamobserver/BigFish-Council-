@@ -671,12 +671,19 @@ def restore_bundle(db: Database, path: str | Path, key_path: str | Path | None =
         # 无论成功失败都要把写者租约抢回来：否则本实例退出「在用」名单，
         # 另一个进程就能在我们眼皮底下把库换掉（F-06）。
         lease_err = None
-        try:
-            db.resume_lease()
-        except Exception as exc:
-            lease_err = str(exc) or exc.__class__.__name__
-        if not db.lease_held:
-            lease_err = lease_err or '租约未生效'
+        if not db.is_open:
+            # RC10-FIX-1：库是关着的时候抢租约没有意义——这个实例已经不能写，
+            # 维护态也留着。真正的风险是「库能用但租约没了」，那种情况下面照旧报错。
+            # 之前无条件抢租约，恢复失败后会在 Windows 上留下一个永不释放的
+            # 锁文件句柄，连测试临时目录都删不掉。
+            lease_err = '数据库连接未打开'
+        else:
+            try:
+                db.resume_lease()
+            except Exception as exc:
+                lease_err = str(exc) or exc.__class__.__name__
+            if not db.lease_held:
+                lease_err = lease_err or '租约未生效'
         if lease_err is not None:
             # RC10-P0-2：原来这里直接 swallow，租约抢不回来也照样退维护，
             # 于是服务带着「别人可以随时换掉我的库」的状态接单。

@@ -3,7 +3,7 @@
 > 版本 0.1.1-rc10　日期 2026-11-29
 > 只列**实际改动**，按现场组织。每条给「改前」「改后」与实测输出。
 
-**规模**：`git diff --stat` = 6 files changed, 124 insertions(+), 15 deletions(-)；另新增 `tests/test_v011_rc10.py`（19 项）。
+**规模**：`git diff --stat` = 7 files changed, 144 insertions(+), 20 deletions(-)（含 bigfish/__init__.py 的版本号）；另新增 `tests/test_v011_rc10.py`（21 项）。
 
 ---
 
@@ -191,6 +191,75 @@ rows = self.win.council.list_tasks(
 
 测试里把旧写法也固定下来（`test_old_style_starves`）——**留反例比留正例有用**，它证明的是 bug 真实存在。
 
+## 3.5 RC10-FIX-1 恢复失败后仍占着写者租约（CI 的 Windows job 抓出来的）
+
+这一条不在原始任务书里，是推上 CI 之后 windows-latest 两个 job 同时失败暴露的。
+失败点不在断言，而在 tearDown：
+
+```text
+PermissionError: [WinError 32] The process cannot access the file because
+it is being used by another process:
+  C:\Users\RUNNER~1\AppData\Local\Temp\tmpqrtsn3mq\council.db.access.lock
+```
+
+### 根因（两处叠加，缺一不成立）
+
+1. `Database.close()` 第一行是「已关闭就直接 return」，**连租约释放一起跳过了**。
+2. `restore_bundle()` 的 `finally` 无条件 `db.resume_lease()`，即使库根本没能重开。
+
+于是恢复失败后：连接是关的、租约却被抢回来了；之后任何一次 `close()` 都因为 `_closed` 为真直接 return，句柄就此常驻。POSIX 上 `flock` 跟着进程走、删目录不检查锁；Windows 上 `msvcrt` 的槽位锁是实打实的文件占用，`shutil.rmtree` 当场报 32。
+
+### 改法
+
+`bigfish/db.py`：
+
+```python
+with self._lock:
+    already = getattr(self, "_closed", False)
+    self._closed = True
+    if release_lease:
+        # RC10-FIX-1：即使连接早已关闭，也要把写者租约放开。
+        try:
+            self._lease.release()
+        except Exception:
+            pass
+    if already:
+        return                   # 连接本身已经关过，不必重复关
+```
+
+`bigfish/backup.py` 的 `finally`：
+
+```python
+lease_err = None
+if not db.is_open:
+    # 库是关着的时候抢租约没有意义——这个实例已经不能写。
+    lease_err = "数据库连接未打开"
+else:
+    try:
+        db.resume_lease()
+    except Exception as exc:
+        lease_err = str(exc) or exc.__class__.__name__
+    if not db.lease_held:
+        lease_err = lease_err or "租约未生效"
+```
+
+维护态照旧保留（这一点没变，也不会因为不再抢租约而放松）。
+
+### 为什么不是「放宽测试」
+
+新增的两条断言恰恰**更严**：
+
+- `test_failed_restore_does_not_hold_lease`：重开失败后 `lease_held` 必须为假（旧实现为真）
+- `test_close_always_releases_lease`：`close() → resume_lease() → close()` 之后租约必须为假（旧实现第二次直接 return）
+
+撤掉这两处修复重跑，两条当场变红：
+
+```text
+FAIL: test_failed_restore_does_not_hold_lease
+AssertionError: True is not false : 库都关了还占着写者租约，别的进程连恢复都做不了
+Ran 8 tests in 3.070s
+FAILED (failures=2)
+```
 ## 4. 两处去重
 
 ### 4.1 监控页刷两次
@@ -257,13 +326,13 @@ if not tid:
     return
 ```
 
-## 6. 新增测试 `tests/test_v011_rc10.py`（19 项）
+## 6. 新增测试 `tests/test_v011_rc10.py`（21 项）
 
 | 类 | 项数 | 手法 |
 | --- | --- | --- |
 | `TestStaleVote` | 6 | 服务端版本校验：拒绝 / 票数不变 / 评论也拒 / 正确版本正常 / 省略版本仍按当前 / `allow_stale` 逃生门 |
 | `TestGuiStaleVote` | 1 | 真 `MainWindow`：装载 v1 → 后台改 v2 → `save()` 被拒 → v2 无票 → 页面刷到 v2 |
-| `TestRestoreFailureState` | 6 | 正常恢复 / `_reopen` 失败 / 租约失败 / `/health` degraded / `/health` 字段 / 维护态优先 |
+| `TestRestoreFailureState` | 8 | 正常恢复 / `_reopen` 失败 / 租约失败 / `/health` degraded / `/health` 字段 / 维护态优先 / **失败后不占租约** / **close 必放租约** |
 | `TestApprovalListNotStarved` | 3 | `statuses` 能找到 / 旧写法找不到（反例）/ 真窗口审批页含该任务 |
 | `TestDedup` | 3 | monitor 刷一次 / 轻量查询 1 条 SQL / MCP 不走重查询 |
 

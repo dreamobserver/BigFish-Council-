@@ -9,8 +9,8 @@
 
 | 项目 | 结果 |
 | --- | --- |
-| 用例总数 | **365**（rc9 的 346 + rc10 新增 19） |
-| 平台 A 结果 | **全绿**，`Ran 365 tests in 187.446s` / `OK (skipped=1)` / 退出码 0 |
+| 用例总数 | **367**（rc9 的 346 + rc10 新增 21） |
+| 平台 A 结果 | **全绿**，`Ran 367 tests in 180.715s` / `OK (skipped=1)` / 退出码 0 |
 | 失败 / 错误 | 0 |
 | 跳过 | 1（历史遗留的平台条件跳过，非 rc10 引入） |
 | v0.1.0 原始 21 项 | 全部在位，未改断言 |
@@ -18,7 +18,7 @@
 | 自检脚本 | `tools/selfcheck.py` **16/16** |
 | GUI 冒烟 | `tools/gui_smoke.py` **9/9**（离屏） |
 
-平台 B（Windows 11 真机 / Python 3.13.11）**本轮未跑**——rc9 已在同一台机器跑通 346 项，rc10 的 365 项需要复跑才算数。
+平台 B（Windows 11 真机 / Python 3.13.11）**本轮未跑**——rc9 已在同一台机器跑通 346 项，rc10 的 367 项需要复跑才算数。
 
 ## 2. 逐文件统计
 
@@ -44,11 +44,11 @@
 | `test_v011_rc8.py` | 27 | rc8 R7-01/02 + 控制台解码 |
 | `test_v011_rc9.py` | 15 | rc9 审查身份失败关闭 |
 | `test_v011_rc9_socket.py` | 9 | rc9 官方 SDK 真 socket |
-| `test_v011_rc10.py` | **19** | **rc10 新增**（见下节） |
+| `test_v011_rc10.py` | **21** | **rc10 新增**（见下节；后 2 项由 CI 的 Windows job 暴露后补） |
 
-合计 365。
+合计 367。
 
-## 3. rc10 新增 19 项逐条
+## 3. rc10 新增 21 项逐条
 
 ### 3.1 `TestStaleVote`（6 项）——P0-1 服务端
 
@@ -72,7 +72,7 @@
 
 这条用例同时覆盖了 `_stash_draft()` 的老 bug —— 只要它还是按三元组解包，`page.load()` 第一步就 `ValueError`，用例直接 ERROR。
 
-### 3.3 `TestRestoreFailureState`（6 项）——P0-2
+### 3.3 `TestRestoreFailureState`（8 项）——P0-2
 
 | 用例 | 断言的可观测结果 |
 | --- | --- |
@@ -82,6 +82,8 @@
 | `test_health_reports_degraded_when_db_closed` | 库关闭后 `/health` 的 `status == 'degraded'`、`db_open == False` |
 | `test_health_reports_lease_field` | 健康时 `db_open` 与 `lease` 均为真，且 `/health` 不含 `tasks` |
 | `test_maintenance_outranks_degraded` | 维护期 `/health` 报 `maintenance` 而不是 `degraded` |
+| `test_failed_restore_does_not_hold_lease` | 重开失败后：`is_open == False`、`lease_held == False`、仍在维护态（**RC10-FIX-1**：CI 的 Windows job 抓到的真 bug） |
+| `test_close_always_releases_lease` | `close()` → 重新 `resume_lease()` → 再 `close()` 之后必须 `lease_held == False`（旧实现第二次直接 return，锁一直挂着） |
 
 ### 3.4 `TestApprovalListNotStarved`（3 项）——P0-3
 
@@ -117,7 +119,7 @@
 | 项目 | 平台 A（Linux） | 平台 B（Windows 真机） |
 | --- | --- | --- |
 | rc9 346 项 | 全绿 | 全绿（`Ran 346 tests in 176.258s`） |
-| rc10 365 项 | **全绿** | **未跑** |
+| rc10 367 项 | **全绿**（修复后 `Ran 367 tests in 180.715s` / `OK (skipped=1)`） | **CI 两档都跑完**（run 46245819844：py3.11 `Ran 365 tests in 191.076s`、py3.13 `Ran 365 tests in 184.128s`，各挂 1 项 = RC10-FIX-1；修复后由下一次 CI 复核） |
 | 文件权限 | `chmod 0600` 生效 | `chmod` 无效，靠 `icacls`；rc9 已验证 |
 | 进程终止 | 退出码 `-15` | 退出码 `1`（`TerminateProcess`） |
 | 系统代理 | 无影响 | httpx 不认 Windows ProxyOverride，回环测试需 `trust_env=False`（rc9 已修） |
@@ -145,7 +147,7 @@ LD_LIBRARY_PATH=/home/dsh/.local/libbfc QT_QPA_PLATFORM=offscreen .venv/bin/pyth
 
 | 项目 | 状态 |
 | --- | --- |
-| 平台 B 跑 365 项 | ⬜ 未跑（rc9 的 346 项已跑通） |
+| 平台 B 跑 367 项 | ⬜ 未跑（rc9 的 346 项已跑通） |
 | CI 双平台回归 | ⬜ 未跑（需 push 后看 run） |
 | GUI 真窗口人工验收 | ⬜ 未做（离屏冒烟 9/9、`TestGuiStaleVote` 用真 `MainWindow`） |
 | 跨设备 MCP 闭环在 rc10 上重跑 | ⬜ 未做（rc9 已通过，但本轮改了状态轮询路径） |

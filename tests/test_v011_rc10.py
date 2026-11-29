@@ -225,6 +225,46 @@ class TestRestoreFailureState(Base):
         self.assertTrue(self.db.in_maintenance(),
                         "租约丢了却退了维护态")
 
+    def test_failed_restore_does_not_hold_lease(self):
+        """RC10-FIX-1：恢复失败、库关着的时候不能再占着写者租约。
+
+        现场是 CI 的 Windows job：重开失败 → 库关着 → 却又把租约抢了回来，
+        锁文件句柄永不释放，连测试临时目录都删不掉（WinError 32）。
+        POSIX 上不报错，但那个实例同样已经不能服务，占着锁毫无意义。
+        """
+        bk = self._bundle()
+        orig = self.db._reopen
+
+        def boom():
+            raise RuntimeError("模拟重开失败")
+
+        self.db._reopen = boom
+        try:
+            with self.assertRaises(Exception):
+                self.c.restore_from_bundle(bk)
+        finally:
+            self.db._reopen = orig
+        self.assertFalse(self.db.is_open, "重开失败却报告连接已打开")
+        self.assertFalse(self.db.lease_held,
+                         "库都关了还占着写者租约，别的进程连恢复都做不了")
+        self.assertTrue(self.db.in_maintenance(), "恢复失败却退了维护态")
+
+    def test_close_always_releases_lease(self):
+        """RC10-FIX-1：close() 即使连接早已关闭，也必须放开租约。
+
+        真实路径就是这个顺序：close() → 恢复流程把租约抢回来 → 又一次 close()。
+        旧实现第二次直接因为 _closed 里那句 return 跳过释放，锁就一直挂着。
+        """
+        self.assertTrue(self.db.lease_held)
+        self.db.close()
+        self.assertFalse(self.db.lease_held, "close 之后租约还在手里")
+        self.db.resume_lease()               # 模拟恢复流程重新抢回租约
+        self.assertTrue(self.db.lease_held)
+        self.db.close()                      # 第二次关闭（幂等）
+        self.assertFalse(self.db.is_open)
+        self.assertFalse(self.db.lease_held,
+                         "第二次 close 没放租约：库关了但锁还在手里")
+
     def test_health_reports_degraded_when_db_closed(self):
         from fastapi.testclient import TestClient
         from bigfish.server import create_app

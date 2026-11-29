@@ -31,7 +31,7 @@ print(SCHEMA_VERSION, BACKUP_FORMAT_VERSION)"
 # rc9 与 rc10 都应输出：4 3
 ```
 
-## 2. 四处语义变化，逐条说清
+## 2. 五处语义变化，逐条说清
 
 ### 2.1 审查票会因版本过期被拒
 
@@ -102,6 +102,13 @@ else:
 
 **谁受影响**：客户端如果按 400 分支处理「任务不存在」，升级后要加 404 分支。MCP 侧同理由 `isError` 内容变化（文案仍是「任务不存在」）。
 
+### 2.5 恢复失败后服务会停在维护态，不会自己恢复
+
+**变化**：恢复失败（重开失败 / 租约抢不回来）之后，进程**保持在 maintenance**，所有写请求继续回 503，直到人工处理。rc9 会静默退维护、装成没事。
+
+**另外**：失败的恢复现在不再留下锁文件句柄（RC10-FIX-1）。这条对升级无感，但如果你之前遇到过「恢复失败后连重试都做不了、非得重启进程」，那就是这个缺陷。
+
+**迁移动作**：如果你的自动化脚本里有类似 `restore && echo ok` 的串联，注意失败时它停在维护态，需要显式重启进程（维护态是进程内 `_maint_depth`，不落库）才能解除——没有 CLI 解除命令。
 ## 3. 升级步骤
 
 ```bash
@@ -125,7 +132,7 @@ cd /path/to/bigfish-council
 # 5) 跑测试
 LD_LIBRARY_PATH=/home/dsh/.local/libbfc QT_QPA_PLATFORM=offscreen \
   .venv/bin/python -m unittest discover -s tests -t .
-# 期望：Ran 365 tests, OK (skipped=1)
+# 期望：Ran 367 tests, OK (skipped=1)
 
 # 6) 起服务并看 /health 的新字段
 .venv/bin/python -m bigfish --headless --data-dir ./data --port 3096 &

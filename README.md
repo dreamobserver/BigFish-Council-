@@ -14,13 +14,14 @@ Windows 本地控制中心 + Tailscale 私网 + VPS DSH 执行器。
 > - **两处去重**：监控页切入时刷新两次 → 删掉 `goto()` 里的二次 `refresh()`；REST 与 MCP 状态轮询各跑 6 条 SQL → 改走 `get_task_status_row()`（1 条），所有权判定保留。
 > - **两个顺带修**：`_stash_draft()` 一直按三元组解包两元组 `_loaded`（靠空值短路才没炸，页面首次真正加载就 `ValueError`）；切到「没有任务」时 `_loaded` 未清空，可能拿上一条任务的版本号投票。
 >
-> **测试从 346 项涨到 365 项**，v0.1.0 的 21 项原样在位，无删除、无跳过、无放宽断言。
-> 平台 A（Debian 12 / Python 3.11.2）**365 项全绿**：`Ran 365 tests in 187.446s` + `OK (skipped=1)`，退出码 0。
-> 平台 B（Windows 11 真机 / Python 3.13.11）上一版 rc9 跑通了 346 项；rc10 的 365 项**尚未在真机复跑**，详见 [docs/TEST-REPORT-v0.1.1-rc10.md](docs/TEST-REPORT-v0.1.1-rc10.md) §7。
+> - **RC10-FIX-1（P1，CI 抓出来的）** 恢复失败后仍占着写者租约：推到 CI 之后 `windows-latest` 两个 job 同时挂在 `tearDown`——`WinError 32` 删不掉 `council.db.access.lock`。两处叠加：`Database.close()` 第一行是「已关闭就 return」，把租约释放一起跳过；`restore_bundle()` 的 `finally` 无条件 `resume_lease()`，即使库根本没能重开。POSIX 上 `flock` 跟进程走看不出来，Windows 上 `msvcrt` 槽位锁是实打实的文件占用。现在 `close()` 先放租约再看连接是否已关，库没打开时不再抢租约、直接保留维护态。
+> **测试从 346 项涨到 367 项**，v0.1.0 的 21 项原样在位，无删除、无跳过、无放宽断言。
+> 平台 A（Debian 12 / Python 3.11.2）**367 项全绿**：`Ran 367 tests in 180.715s` + `OK (skipped=1)`，退出码 0。
+> 平台 B（Windows 11 真机 / Python 3.13.11）上一版 rc9 跑通了 346 项；rc10 的 367 项**尚未在真机复跑**，详见 [docs/TEST-REPORT-v0.1.1-rc10.md](docs/TEST-REPORT-v0.1.1-rc10.md) §7。
 >
 > **跨设备 MCP 闭环**（rc9 打通，记录见 [docs/CROSS-HOST-MCP-LOOP-rc9.md](docs/CROSS-HOST-MCP-LOOP-rc9.md)）在 rc10 **尚未重跑**——本轮改了状态轮询路径与 `/health` 字段，应该在真机上再验一次才算数。
 >
-> **rc10 仍是发布候选，不是生产版。** 还欠：平台 B 复跑 365 项、CI 双平台回归、GUI 真窗口验收、exe 打包、rc10 上的跨设备闭环。详见 [AUDIT.md](AUDIT.md) §5 与 [docs/DELIVERY-v0.1.1-rc10.md](docs/DELIVERY-v0.1.1-rc10.md) §6。
+> **rc10 仍是发布候选，不是生产版。** 还欠：平台 B 复跑 367 项、CI 双平台回归、GUI 真窗口验收、exe 打包、rc10 上的跨设备闭环。详见 [AUDIT.md](AUDIT.md) §5 与 [docs/DELIVERY-v0.1.1-rc10.md](docs/DELIVERY-v0.1.1-rc10.md) §6。
 
 ---
 
@@ -258,12 +259,12 @@ BFC_BASE_URL=http://100.64.0.11:3096 BFC_TOKEN=<执行器 token> \
 | `build.ps1` | PyInstaller 打包脚本 |
 | `docs/DELIVERY-v0.1.1.md` | **本版交付说明：逐阶段的改动/测试/迁移/回滚/未完成** |
 | `docs/AUDIT-CODEX-v0.1.1-rc8.md` | **rc9 的起点：Codex 对 rc8 的第三方审计原文（六条意见，185 行）** |
-| `docs/DELIVERY-v0.1.1-rc10.md` | **rc10 交付说明：三条 P0 修复、365 项证据、仍需人工五项** |
+| `docs/DELIVERY-v0.1.1-rc10.md` | **rc10 交付说明：三条 P0 修复、367 项证据、仍需人工五项** |
 | `docs/FIX-MATRIX-v0.1.1-rc10.md` | **rc10 修复总表：RC10-P0-1/2/3 + 两处去重 + 两个顺带修，逐条给代码位置、回归测试与状态** |
 | `docs/DIFF-SUMMARY-v0.1.1-rc10.md` | **rc10 代码 Diff 摘要：六文件 +124/-15，按现场给代码与实测输出** |
-| `docs/TEST-REPORT-v0.1.1-rc10.md` | **rc10 测试报告：365 项逐文件统计、新增 19 项逐条、测试质检、未验证项** |
+| `docs/TEST-REPORT-v0.1.1-rc10.md` | **rc10 测试报告：367 项逐文件统计、新增 21 项逐条、测试质检、未验证项** |
 | `docs/SECURITY-REVIEW-v0.1.1-rc10.md` | **rc10 安全复审：版本漂移投票、恢复失败态、待办饥饿，残余风险 R1-R8** |
-| `docs/MIGRATION-v0.1.1-rc10.md` | rc9 → rc10 迁移（schema 未变，但四处语义变化要查） |
+| `docs/MIGRATION-v0.1.1-rc10.md` | rc9 → rc10 迁移（schema 未变，但五处语义变化要查） |
 | `docs/ROLLBACK-v0.1.1-rc10.md` | rc10 → rc9 回滚步骤、风险与「只回滚一条」的路径 |
 | `docs/DELIVERY-v0.1.1-rc9.md` | **rc9 交付说明：MCP 换官方 SDK、审查身份失败关闭、346 项证据、仍需人工四项** |
 | `docs/FIX-MATRIX-v0.1.1-rc9.md` | **rc9 修复总表：AUDIT-RC8-01/02/03/04/05/06 + R9-01～R9-04，逐条给文件行号、回归测试与状态** |
@@ -318,7 +319,7 @@ cd D:\BigFishCouncil\bigfish-council
 .\.venv\Scripts\python.exe -m unittest discover -s tests -t . -v
 ```
 
-**365 个用例**（v0.1.0 原有 21 项全部保留，逐版累加，无 skip / 无 expectedFailure）
+**367 个用例**（v0.1.0 原有 21 项全部保留，逐版累加，无 skip / 无 expectedFailure）
 
 | 文件 | 数量 | 覆盖 |
 | --- | --- | --- |
@@ -342,7 +343,7 @@ cd D:\BigFishCouncil\bigfish-council
 | `test_v011_rc8.py` | 27 | Windows 句柄竞态 2 + 未知角色失败关闭 7 + 控制台解码 6 + ACL 匹配 6 + 编码兜底 4 + 时钟粒度 2 |
 | `test_v011_rc9.py` | 15 | **rc9 新增**：未知审查身份失败关闭 10 + 注册入口同源 5 |
 | `test_v011_rc9_socket.py` | 8 | **rc9 新增**：真 uvicorn + 官方 SDK 客户端，协议协商 / 工具 schema / 完整闭环 / 幂等 / isError / 鉴权 / 越权 |
-| `test_v011_rc10.py` | 19 | **rc10 新增**：审查票版本漂移 6 + 真 GUI 旧页面投票 1 + 恢复失败态与 /health 三态 6 + 审批页饥饿 3 + 去重 3 |
+| `test_v011_rc10.py` | 21 | **rc10 新增**：审查票版本漂移 6 + 真 GUI 旧页面投票 1 + 恢复失败态与 /health 三态 6 + 审批页饥饿 3 + 去重 3 |
 
 自检 16 项：
 
@@ -357,9 +358,9 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe tools\gui_smoke.py
 ```
 
-平台 A（Debian 12 / Python 3.11.2 / SQLite 3.40.1）**rc10 的 365 项全绿**（实测 `Ran 365 tests in 187.446s` + `OK (skipped=1)`，退出码 0）。
+平台 A（Debian 12 / Python 3.11.2 / SQLite 3.40.1）**rc10 的 367 项全绿**（实测 `Ran 367 tests in 180.715s` + `OK (skipped=1)`，退出码 0）。
 平台 B 由 GitHub Actions 的 `windows-latest` × Python 3.11 / 3.13 承担，每次推送都重跑；rc8 期第一次推 CI 就在 Windows 上暴露了两个真缺陷（cp1252 编码崩溃、时钟粒度误判），修完五个 job 全绿——这条通道是有效的。
-平台 C（公司机 Windows 11 / Python 3.14.6）rc8 之后未复跑，机器 Tailscale 离线。**rc10 的 365 项也尚未在真机复跑。**
+平台 C（公司机 Windows 11 / Python 3.14.6）rc8 之后未复跑，机器 Tailscale 离线。**rc10 的 367 项也尚未在真机复跑。**
 结果见 [AUDIT.md](AUDIT.md) §4 与 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 7. 安全边界（必读）
@@ -381,7 +382,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 2. **完整备份数据目录**（含 `secrets\ticket.key`）；
 3. 换代码；
 4. 首次启动自动迁移：schema 1 → 2 → 3 → 4，全部只 ADD COLUMN + 建表建索引，不重建表；
-5. 跑 `python -m unittest discover -s tests -t .`，期望 `Ran 365 tests` + `OK`。
+5. 跑 `python -m unittest discover -s tests -t .`，期望 `Ran 367 tests` + `OK`。
 
 **rc6 → rc7 没有 schema 变化**（SCHEMA_VERSION 仍 4、BACKUP_FORMAT_VERSION 仍 4）：
 rc6 只改行为，数据库不用迁移。新增的磁盘痕迹只有租约文件：

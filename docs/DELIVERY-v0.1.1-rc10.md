@@ -35,7 +35,7 @@
 | `bigfish/server.py` | `/health` 三态 + 轻量状态查询 + REST 404（+28 行） |
 | `bigfish/mcp_adapter.py` | `council_task_status` 走轻量查询（+5 行） |
 | `bigfish/__init__.py` | `__version__ = "0.1.1-rc10"` |
-| `tests/test_v011_rc10.py` | **新增**，19 项 |
+| `tests/test_v011_rc10.py` | **新增**，21 项 |
 
 合计 **6 个产品文件改动 124 行（+124/−15）**，加 1 个新测试文件。
 
@@ -45,7 +45,7 @@
 | --- | --- |
 | [FIX-MATRIX-v0.1.1-rc10.md](FIX-MATRIX-v0.1.1-rc10.md) | 修复总表：每条给代码位置、回归测试、状态 |
 | [DIFF-SUMMARY-v0.1.1-rc10.md](DIFF-SUMMARY-v0.1.1-rc10.md) | 按文件给真实代码片段与实测输出 |
-| [TEST-REPORT-v0.1.1-rc10.md](TEST-REPORT-v0.1.1-rc10.md) | 365 项统计、19 项新增逐条、测试质检 |
+| [TEST-REPORT-v0.1.1-rc10.md](TEST-REPORT-v0.1.1-rc10.md) | 367 项统计、21 项新增逐条、测试质检 |
 | [SECURITY-REVIEW-v0.1.1-rc10.md](SECURITY-REVIEW-v0.1.1-rc10.md) | 三个现场的威胁分析、残余风险更新 |
 | [MIGRATION-v0.1.1-rc10.md](MIGRATION-v0.1.1-rc10.md) | rc9 → rc10：schema 未变，但两处语义变化 |
 | [ROLLBACK-v0.1.1-rc10.md](ROLLBACK-v0.1.1-rc10.md) | rc10 → rc9 的三种回滚路径 |
@@ -58,7 +58,7 @@
 ```
 $ LD_LIBRARY_PATH=/home/dsh/.local/libbfc QT_QPA_PLATFORM=offscreen \
     .venv/bin/python -m unittest discover -s tests -t .
-Ran 365 tests in 187.446s
+Ran 367 tests in 180.715s
 
 OK (skipped=1)
 exit=0
@@ -66,8 +66,8 @@ exit=0
 
 | 检查 | 结果 |
 | --- | --- |
-| 全量单测 | 365 项，0 失败 0 错误，跳过 1 |
-| `tests/test_v011_rc10.py` 单跑 | 19 项 OK（5.2s） |
+| 全量单测 | 367 项，0 失败 0 错误，跳过 1 |
+| `tests/test_v011_rc10.py` 单跑 | 21 项 OK（5.2s） |
 | `pyflakes bigfish tools tests` | 零输出（PF=0） |
 | `compileall -q` | 通过（CA=0） |
 | `tools/selfcheck.py` | 16/16 |
@@ -99,13 +99,25 @@ get_task            -> one=3 query=3   （6 条 SQL）
 仍在维护态: True (期望 True)
 ```
 
-### 3.3 新增的 19 项测试
+### 3.2.1 CI 第一轮：Windows 抓出一个真 bug（RC10-FIX-1）
+
+推送后 run `46245819844`：ubuntu 两档与边界自检都 success，**windows-latest 两档都 failure**，各挂 1 项（`errors=1, skipped=1`），失败点是 `tearDown` 而不是断言：
+
+```text
+PermissionError: [WinError 32] The process cannot access the file because
+it is being used by another process: ...\council.db.access.lock
+```
+
+这是产品缺陷，不是测试假设：`Database.close()` 在 `_closed` 已为真时直接 return，把租约释放一起跳过；`restore_bundle()` 的 `finally` 又无条件 `resume_lease()`。两者叠加让「恢复失败」这个路径留下一枚永不释放的锁文件句柄。POSIX 上 `flock` 跟进程走，看不出来；Windows 上是实打实的文件占用。
+
+修法与新增 2 项回归见 §3.3 与 DIFF-SUMMARY §3.5。**这一条只有跑 Windows 才会被发现**——正好印证了「平台 A 全绿推不出平台 B 全绿」。
+### 3.3 新增的 21 项测试
 
 | 组 | 项数 | 覆盖 |
 | --- | --- | --- |
 | `TestStaleVote` | 6 | 服务端版本漂移投票（含 `allow_stale` 逃生门） |
 | `TestGuiStaleVote` | 1 | 真 `MainWindow`：装载版本、后台改版、投票被拒、页面自刷新 |
-| `TestRestoreFailureState` | 6 | 恢复成功/重开失败/租约丢失三种结果的诚实性 + `/health` 三态 |
+| `TestRestoreFailureState` | 8 | 恢复成功/重开失败/租约丢失三种结果的诚实性 + `/health` 三态 + 失败后不占租约 |
 | `TestApprovalListNotStarved` | 3 | 201 条草稿挤压（含旧写法反例） |
 | `TestDedup` | 3 | monitor 刷新一次、轻量查询 1 条 SQL、MCP 不走重查询 |
 
@@ -140,7 +152,7 @@ cd /path/to/bigfish-council
 
 ## 6. 明确未做（不粉饰）
 
-1. **平台 B（Windows 真机）没跑 rc10 的 365 项。** rc9 在同一台机器跑过 346 项全绿，但本轮改了状态轮询与恢复收尾，必须复跑。
+1. **平台 B（Windows 真机）没跑 rc10 的 367 项。** rc9 在同一台机器跑过 346 项全绿；rc10 只在 CI 的 windows-latest 上跑过（第一轮两个 Windows job 各挂 1 项，就是 RC10-FIX-1，修完待下一轮 CI 复核），本人真机仍需复跑一次。
 2. **CI 没跑。** 需要 push 后看双平台矩阵。
 3. **跨设备 MCP 闭环没在 rc10 上重跑。** rc9 已通过（见 [CROSS-HOST-MCP-LOOP-rc9.md](CROSS-HOST-MCP-LOOP-rc9.md)），但 `/health` 字段与 `council_task_status` 路径都改了。
 4. **GUI 真窗口人工验收没做。** 离屏冒烟 9/9，`TestGuiStaleVote` 用的是真 `MainWindow`，但没人肉眼看。
