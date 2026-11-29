@@ -17,11 +17,11 @@ Windows 本地控制中心 + Tailscale 私网 + VPS DSH 执行器。
 > - **RC10-FIX-1（P1，CI 抓出来的）** 恢复失败后仍占着写者租约：推到 CI 之后 `windows-latest` 两个 job 同时挂在 `tearDown`——`WinError 32` 删不掉 `council.db.access.lock`。两处叠加：`Database.close()` 第一行是「已关闭就 return」，把租约释放一起跳过；`restore_bundle()` 的 `finally` 无条件 `resume_lease()`，即使库根本没能重开。POSIX 上 `flock` 跟进程走看不出来，Windows 上 `msvcrt` 槽位锁是实打实的文件占用。现在 `close()` 先放租约再看连接是否已关，库没打开时不再抢租约、直接保留维护态。
 > **测试从 346 项涨到 367 项**，v0.1.0 的 21 项原样在位，无删除、无跳过、无放宽断言。
 > 平台 A（Debian 12 / Python 3.11.2）**367 项全绿**：`Ran 367 tests in 180.715s` + `OK (skipped=1)`，退出码 0。
-> 平台 B 由 GitHub Actions 的 `windows-latest` 承担，**rc10 的 367 项两档都全绿**（run `46249672292`：py3.11 `Ran 367 tests in 180.301s`、py3.13 `Ran 367 tests in 189.795s`，均 `OK (skipped=1)`，随后 selfcheck 16/16、gui_smoke 9/9）。第一轮 CI（run `46245819844`）两档各挂 1 项，那正是 RC10-FIX-1 被揪出来的地方。本人 Windows 11 真机上 rc10 尚未复跑（rc9 的 346 项跑过），详见 [docs/TEST-REPORT-v0.1.1-rc10.md](docs/TEST-REPORT-v0.1.1-rc10.md) §5。
+> 平台 B 由 GitHub Actions 的 `windows-latest` 承担，**rc10 的 367 项两档都全绿**（run `46249672292`：py3.11 `Ran 367 tests in 180.301s`、py3.13 `Ran 367 tests in 189.795s`，均 `OK (skipped=1)`，随后 selfcheck 16/16、gui_smoke 9/9）。第一轮 CI（run `46245819844`）两档各挂 1 项，那正是 RC10-FIX-1 被揪出来的地方。**本人 Windows 11 真机也已复跑**：`Ran 367 tests in 172.637s` + `OK (skipped=1)`，退出码 0；同机 `selfcheck` 16/16、`gui_smoke` 9/9（Windows 11 `10.0.26200` / Python 3.13.11 / SQLite 3.51.0）。详见 [docs/TEST-REPORT-v0.1.1-rc10.md](docs/TEST-REPORT-v0.1.1-rc10.md) §5。
 >
 > **跨设备 MCP 闭环**（rc9 打通，记录见 [docs/CROSS-HOST-MCP-LOOP-rc9.md](docs/CROSS-HOST-MCP-LOOP-rc9.md)）在 rc10 **尚未重跑**——本轮改了状态轮询路径与 `/health` 字段，应该在真机上再验一次才算数。
 >
-> **rc10 仍是发布候选，不是生产版。** 还欠：真机（Windows 11 / Py 3.13.11）复跑 367 项、GUI 真窗口验收、exe 打包、rc10 上的跨设备闭环。详见 [AUDIT.md](AUDIT.md) §5 与 [docs/DELIVERY-v0.1.1-rc10.md](docs/DELIVERY-v0.1.1-rc10.md) §6。
+> **rc10 仍是发布候选，不是生产版。** 还欠：GUI 真窗口验收、exe 打包、rc10 上的跨设备闭环、公司机（Py 3.14.6）复跑。详见 [AUDIT.md](AUDIT.md) §5 与 [docs/DELIVERY-v0.1.1-rc10.md](docs/DELIVERY-v0.1.1-rc10.md) §6。
 
 ---
 
