@@ -1,10 +1,10 @@
 # BigFish Council v0.1.1-rc10 -- SHA256 checksums
-# generated: 2026-11-29T10:59:08Z
+# generated: 2026-11-29T11:01:02Z
 # attachment line: release asset bfc-src-v011rc10.zip (same tree, packaged)
 # scope: every file in this tag except this list itself
 # verify: sha256sum -c SHA256SUMS    (shasum -a 256 -c on macOS)
 
-c6ac443fdfd933f6d7c2356fe06604536c900b196ad8f004e1f18f94dc15e502  bfc-src-v011rc10.zip
+cd49016588d9f0b7aba0229f598bdf60c41fcbfe98e40214ed263c80259df27f  bfc-src-v011rc10.zip
 
 93e677d9aa01bf99d3b27fc5b9283925d6d602a5e67756f17654c457dc2b0a65  .gitignore
 6629918148e2bc375ed3d8082c7fe020704019391bfb5ed5d8591c475af0699f  AUDIT.md
