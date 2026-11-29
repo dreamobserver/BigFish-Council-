@@ -152,8 +152,8 @@ cd /path/to/bigfish-council
 
 ## 6. 明确未做（不粉饰）
 
-1. **平台 B（Windows 真机）没跑 rc10 的 367 项。** rc9 在同一台机器跑过 346 项全绿；rc10 只在 CI 的 windows-latest 上跑过（第一轮两个 Windows job 各挂 1 项，就是 RC10-FIX-1，修完待下一轮 CI 复核），本人真机仍需复跑一次。
-2. **CI 没跑。** 需要 push 后看双平台矩阵。
+1. **平台 B 的 CI 已全绿，但本人真机没跑 rc10 的 367 项。** rc9 在同一台机器跑过 346 项全绿。rc10 由 CI 的 `windows-latest` 两档跑完：第一轮 run `46245819844` 各挂 1 项（就是 RC10-FIX-1），修复后第二轮 run `46249672292` 双绿（`Ran 367 tests in 180.301s` / `189.795s`，均 `OK (skipped=1)`，随后 selfcheck 16/16、gui_smoke 9/9）。本人 Windows 11 真机仍需复跑一次。
+2. ~~**CI 没跑。**~~ **已跑两轮**：第一轮抓出 RC10-FIX-1，第二轮五个 job 全 success（run `46249672292`）。见 §3.2.1。
 3. **跨设备 MCP 闭环没在 rc10 上重跑。** rc9 已通过（见 [CROSS-HOST-MCP-LOOP-rc9.md](CROSS-HOST-MCP-LOOP-rc9.md)），但 `/health` 字段与 `council_task_status` 路径都改了。
 4. **GUI 真窗口人工验收没做。** 离屏冒烟 9/9，`TestGuiStaleVote` 用的是真 `MainWindow`，但没人肉眼看。
 5. **exe 没打包。**

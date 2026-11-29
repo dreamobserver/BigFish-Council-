@@ -119,7 +119,8 @@
 | 项目 | 平台 A（Linux） | 平台 B（Windows 真机） |
 | --- | --- | --- |
 | rc9 346 项 | 全绿 | 全绿（`Ran 346 tests in 176.258s`） |
-| rc10 367 项 | **全绿**（修复后 `Ran 367 tests in 180.715s` / `OK (skipped=1)`） | **CI 两档都跑完**（run 46245819844：py3.11 `Ran 365 tests in 191.076s`、py3.13 `Ran 365 tests in 184.128s`，各挂 1 项 = RC10-FIX-1；修复后由下一次 CI 复核） |
+| rc10 367 项 | **全绿**（修复后 `Ran 367 tests in 180.715s` / `OK (skipped=1)`） | **CI 两档全绿**（run 46249672292：py3.11 `Ran 367 tests in 180.301s`、py3.13 `Ran 367 tests in 189.795s`，均 `OK (skipped=1)`；两档随后 selfcheck 16/16、gui_smoke 9/9） |
+| rc10 修复前后 | 第一轮 CI（run 46245819844）两档各挂 1 项 = RC10-FIX-1（`WinError 32` 锁文件占用）；修复后第二轮全绿 | 同上 |
 | 文件权限 | `chmod 0600` 生效 | `chmod` 无效，靠 `icacls`；rc9 已验证 |
 | 进程终止 | 退出码 `-15` | 退出码 `1`（`TerminateProcess`） |
 | 系统代理 | 无影响 | httpx 不认 Windows ProxyOverride，回环测试需 `trust_env=False`（rc9 已修） |

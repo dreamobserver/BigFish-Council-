@@ -60,11 +60,14 @@ POSIX 上 `flock` 跟进程走，删目录也不检查；Windows 上 `msvcrt` �
 
 - 新增 `tests/test_v011_rc10.py` **21 项**（旧页面投票 6 / 真窗口 1 / 恢复失败态 8 / 审批页 3 / 去重 3）。
 - 全量 **Ran 367 tests / OK (skipped=1)**，退出码 0。
+- **CI（run `46249672292`）五个 job 全 success**：`windows-latest` py3.11 `Ran 367 tests in 180.301s`、py3.13 `Ran 367 tests in 189.795s`，均 `OK (skipped=1)`；两档随后 selfcheck 16/16、gui_smoke 9/9。
+- 第一轮 CI（run `46245819844`）两个 Windows job 各挂 1 项，那正是 RC10-FIX-1，见上。
 - schema 未变（仍 v4），无迁移。
 
 ### 仍未做
 
-- 公司笔记本（Py 3.14.6）真机复跑 367 项；CI 上修复后的 367 项复核（第一轮 CI 两个 Windows job 各挂 1 项，即 RC10-FIX-1）。
+- 公司笔记本（Py 3.14.6）真机复跑 367 项；本人 Windows 11 真机复跑 367 项。
+- 公司机上那台真机自 rc8 起 Tailscale 一直离线，本轮未复跑。
 - GUI 真窗口人工验收、exe 打包、跨设备 MCP 闭环在 rc10 上重跑。
 
 ---
