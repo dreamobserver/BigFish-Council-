@@ -56,7 +56,7 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 平台 B（CI windows-latest）跑 367 项 | ✅ 已跑（run `46249672292`：py3.11 `180.301s`、py3.13 `189.795s`，均 `OK (skipped=1)`；第三次 run `46252774564` windows py3.11 挂 1 项，定性为反例测试依赖 `time.time()` 粒度（非产品缺陷），修夹具后已重跑） |
+| 平台 B（CI windows-latest）跑 367 项 | ✅ 已跑（run `46249672292`：py3.11 `180.301s`、py3.13 `189.795s`，均 `OK (skipped=1)`；第三次 run `46252774564` windows py3.11 挂 1 项，定性为反例测试依赖 `time.time()` 粒度（非产品缺陷），修夹具后第四次 run `46255197567` 五 job 全绿：windows py3.11 `189.543s`、py3.13 `186.512s`） |
 | CI 双平台回归 | ✅ 五个 job 全 success（run `46249672292`） |
 | 平台 B（本人真机）跑 367 项 | ✅ 已跑（Windows 11 `10.0.26200` / Py 3.13.11：`Ran 367 tests in 172.637s` + `OK (skipped=1)`，退出码 0；同机 selfcheck 16/16、gui_smoke 9/9） |
 | GUI 真窗口人工验收 | ⬜ 未做（离屏 9/9、`TestGuiStaleVote` 用真 `MainWindow`） |

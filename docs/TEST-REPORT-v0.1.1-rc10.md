@@ -149,7 +149,7 @@ LD_LIBRARY_PATH=/home/dsh/.local/libbfc QT_QPA_PLATFORM=offscreen .venv/bin/pyth
 | 项目 | 状态 |
 | --- | --- |
 | 平台 B 跑 367 项 | ✅ 已跑（真机 172.637s + CI 两档） |
-| CI 双平台回归 | ✅ 已跑（run 46249672292 五 job 全绿；第三次 run 46252774564 抓出测试不稳定后已修） |
+| CI 双平台回归 | ✅ 已跑（run 46249672292 五 job 全绿；第三次 run 46252774564 抓出测试不稳定，修夹具后第四次 run 46255197567 五 job 又全绿） |
 | GUI 真窗口人工验收 | ⬜ 未做（离屏冒烟 9/9、`TestGuiStaleVote` 用真 `MainWindow`） |
 | 跨设备 MCP 闭环在 rc10 上重跑 | ⬜ 未做（rc9 已通过，但本轮改了状态轮询路径） |
 | exe 打包 | ⬜ 未做 |

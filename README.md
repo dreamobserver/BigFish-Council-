@@ -18,7 +18,7 @@ Windows 本地控制中心 + Tailscale 私网 + VPS DSH 执行器。
 > **测试从 346 项涨到 367 项**，v0.1.0 的 21 项原样在位，无删除、无跳过、无放宽断言。
 > 平台 A（Debian 12 / Python 3.11.2）**367 项全绿**：`Ran 367 tests in 180.715s` + `OK (skipped=1)`，退出码 0。
 > 平台 B 由 GitHub Actions 的 `windows-latest` 承担，**rc10 的 367 项两档都全绿**（run `46249672292`：py3.11 `Ran 367 tests in 180.301s`、py3.13 `Ran 367 tests in 189.795s`，均 `OK (skipped=1)`，随后 selfcheck 16/16、gui_smoke 9/9）。第一轮 CI（run `46245819844`）两档各挂 1 项，那正是 RC10-FIX-1 被揪出来的地方。
-第三次 CI（run `46252774564`）windows py3.11 又挂 1 项，查下来不是产品缺陷：反例测试的夹具靠 `time.time()` 排序，而 Windows 时钟粒度约 15.6ms，202 条任务常落在同一 tick，于是随机变红；已改成显式写死时间戳（断言没放松）。**本人 Windows 11 真机也已复跑**：`Ran 367 tests in 172.637s` + `OK (skipped=1)`，退出码 0；同机 `selfcheck` 16/16、`gui_smoke` 9/9（Windows 11 `10.0.26200` / Python 3.13.11 / SQLite 3.51.0）。详见 [docs/TEST-REPORT-v0.1.1-rc10.md](docs/TEST-REPORT-v0.1.1-rc10.md) §5。
+第三次 第三次 CI（run `46252774564`）windows py3.11 又挂 1 项，查下来不是产品缺陷：反例测试的夹具靠 `time.time()` 排序，而 Windows 时钟粒度约 15.6ms，202 条任务常落在同一 tick，于是随机变红；已改成显式写死时间戳（断言没放松）。修完第四次 CI（run `46255197567`）五个 job 全绿：windows py3.11 `Ran 367 tests in 189.543s`、py3.13 `186.512s`，均 `OK (skipped=1)`。**本人 Windows 11 真机也已复跑**：`Ran 367 tests in 172.637s` + `OK (skipped=1)`，退出码 0；同机 `selfcheck` 16/16、`gui_smoke` 9/9（Windows 11 `10.0.26200` / Python 3.13.11 / SQLite 3.51.0）。详见 [docs/TEST-REPORT-v0.1.1-rc10.md](docs/TEST-REPORT-v0.1.1-rc10.md) §5。
 >
 > **跨设备 MCP 闭环**（rc9 打通，记录见 [docs/CROSS-HOST-MCP-LOOP-rc9.md](docs/CROSS-HOST-MCP-LOOP-rc9.md)）在 rc10 **尚未重跑**——本轮改了状态轮询路径与 `/health` 字段，应该在真机上再验一次才算数。
 >

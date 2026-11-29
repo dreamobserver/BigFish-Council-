@@ -64,6 +64,7 @@ POSIX 上 `flock` 跟进程走，删目录也不检查；Windows 上 `msvcrt` �
 - **CI（run `46249672292`）五个 job 全 success**：`windows-latest` py3.11 `Ran 367 tests in 180.301s`、py3.13 `Ran 367 tests in 189.795s`，均 `OK (skipped=1)`；两档随后 selfcheck 16/16、gui_smoke 9/9。
 - 第一轮 CI（run `46245819844`）两个 Windows job 各挂 1 项，那正是 RC10-FIX-1，见上。
 - 第三次 CI（run `46252774564`，head `b409242e`）windows py3.11 又挂 1 项：`test_old_style_starves`。**不是产品缺陷**——这条反例测试的前提「201 条草稿比待审批新」靠的是 `time.time()`，而 Windows 的时钟粒度约 15.6ms，202 条任务常落在同一个 tick，排序退化成随机次键 `id DESC`。修法是把夹具的时间戳用 `UPDATE tasks SET updated_at=?` 写死（断言一个字没放松），改完本机连跑 5 次稳定通过、全量仍 367 全绿。
+  第四次 CI（run `46255197567`）五个 job 全绿：windows py3.11 `Ran 367 tests in 189.543s`、py3.13 `186.512s`，均 `OK (skipped=1)`。
 - schema 未变（仍 v4），无迁移。
 
 ### 仍未做
