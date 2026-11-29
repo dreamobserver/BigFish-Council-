@@ -305,9 +305,23 @@ class TestApprovalListNotStarved(Base):
         self.c.submit_for_review(t["id"])
         self.c.add_review(t["id"], "gpt", "ok", "approve", kind="vote")
         self.c.add_review(t["id"], "gemini", "ok", "approve", kind="vote")
+        tid = t["id"]
+        draft_ids = []
         for i in range(drafts):
-            self.c.create_task(f"草稿{i}", "目标", "范围", "low", "echo hi")
-        return self.c.get_task(t["id"])
+            draft_ids.append(self.c.create_task(f"草稿{i}", "目标", "范围", "low",
+                                                 "echo hi")["id"])
+        # 显式定序，不依赖时钟。
+        # create_task 的 updated_at 来自 db.now() = time.time()，Windows 上粒度约
+        # 15.6ms：202 条任务很可能全落进同一个 tick，updated_at 完全相同，排序就退化
+        # 成次键 id DESC（uuid 随机）——待审批那条有一半概率留在前 200，反例测试随
+        # 机变红（CI run 46252774564 windows py3.11 就是这么挂的）。这里是测试夹具，
+        # 时间戳直接写死，让「草稿都比待审批新」确定成立，断言一个字都不放松。
+        with self.db.tx() as c:
+            c.execute("UPDATE tasks SET updated_at=? WHERE id=?", (1000.0, tid))
+            for i, did in enumerate(draft_ids):
+                c.execute("UPDATE tasks SET updated_at=? WHERE id=?",
+                          (1000.0 + 1.0 + i, did))
+        return self.c.get_task(tid)
 
     def test_statuses_filter_finds_it(self):
         t = self._seed()

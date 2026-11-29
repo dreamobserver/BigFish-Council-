@@ -18,7 +18,7 @@
 | 自检脚本 | `tools/selfcheck.py` **16/16** |
 | GUI 冒烟 | `tools/gui_smoke.py` **9/9**（离屏） |
 
-平台 B（Windows 11 真机 / Python 3.13.11）**本轮未跑**——rc9 已在同一台机器跑通 346 项，rc10 的 367 项需要复跑才算数。
+平台 B（Windows 11 真机 / Python 3.13.11）**已复跑**：`Ran 367 tests in 172.637s` / `OK (skipped=1)`，退出码 0，同机 selfcheck 16/16、gui_smoke 9/9。CI 的 windows-latest 两档也都跑完了 367 项。
 
 ## 2. 逐文件统计
 
@@ -148,8 +148,8 @@ LD_LIBRARY_PATH=/home/dsh/.local/libbfc QT_QPA_PLATFORM=offscreen .venv/bin/pyth
 
 | 项目 | 状态 |
 | --- | --- |
-| 平台 B 跑 367 项 | ⬜ 未跑（rc9 的 346 项已跑通） |
-| CI 双平台回归 | ⬜ 未跑（需 push 后看 run） |
+| 平台 B 跑 367 项 | ✅ 已跑（真机 172.637s + CI 两档） |
+| CI 双平台回归 | ✅ 已跑（run 46249672292 五 job 全绿；第三次 run 46252774564 抓出测试不稳定后已修） |
 | GUI 真窗口人工验收 | ⬜ 未做（离屏冒烟 9/9、`TestGuiStaleVote` 用真 `MainWindow`） |
 | 跨设备 MCP 闭环在 rc10 上重跑 | ⬜ 未做（rc9 已通过，但本轮改了状态轮询路径） |
 | exe 打包 | ⬜ 未做 |
