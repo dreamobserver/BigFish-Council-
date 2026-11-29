@@ -312,8 +312,20 @@ rc9 的 **346 项**同样由这条通道跑（run `46184937497`，head `5f06003b
 那一项（时钟粒度）与另一个 job 自检崩在 cp1252 上的问题，就是 R8-02 / R8-03。详见第 7 节 Q11。
 ### 4.5 跨设备链路
 
-VPS → Windows 客户端 `100.64.0.11:3096`（Tailscale Serve，仅 tailnet，无 Funnel）的 MCP 闭环 11/11
-曾在 **rc2** 打通。**rc3 / rc4 / rc5 / rc6 / rc7 / rc8 / rc9 都未重跑跨机闭环**，这几版只证了本地监听校验与协议语义。rc9 换了 MCP 传输层，跨机那条链路的客户端实现也变了，**更应该在真机上重跑一次才算数**。
+VPS → Windows 客户端（Tailscale Serve `--tcp`，仅 tailnet，无 Funnel）的 MCP 闭环，
+rc2 时 11/11 过，rc3–rc8 未重跑。**rc9 已重跑并通过**（2026-11-29）：
+
+| 环节 | 结果 |
+|---|---|
+| VPS → `100.64.0.12:3096` `/health` | HTTP 200，0.30s，`version=0.1.1-rc9` |
+| `tools/remote_check.py` 只读 | 6/6（含「无 token 被拒 HTTP 401」） |
+| 闭环 A：`--task-id` claim + heartbeat | 9/9，`replayed=True lease_equal=True` |
+| 闭环 B：claim → 人工 cancel → 确认 → submit(cancelled) | `CANCELLING` → `CANCELLED`，之后旧票报「执行票已被撤销」 |
+| 闭环 C：**DSH 原生 MCP 工具调用**（导入的 connector，经 127.0.0.1:3098 跳板） | 五个 `council_*` 工具全通，协议协商 `2025-03-26` |
+
+三条闭环没有一条用 `completed` —— A 停在心跳，B 与 C 收在 `cancelled`，**没有污染业务看板**。
+A 那条任务后来因心跳超时被判 `BLOCKED`，这是 P1-5.1 的预期行为，不是缺陷。
+用的是家用 Windows 11（Py 3.13.11），没有公网入口。记录见 `docs/CROSS-HOST-MCP-LOOP-rc9.md`。
 请不要把同机回环（`tools/e2e_loopback.py` 的 22/22）当成跨设备证据。
 
 ---
@@ -324,8 +336,8 @@ VPS → Windows 客户端 `100.64.0.11:3096`（Tailscale Serve，仅 tailnet，�
 |---|---|---|---|
 | U1 | GUI 真窗口人工验收 | 只做了离屏 smoke（9/9，覆盖构造窗口与切页） | 真实渲染、托盘行为、高 DPI 未人眼确认。rc5 的 `pause_services`/`resume_services` 恢复路径在 rc6 补了 3 项单测（停服超时抛错 / 停服成功置标志 / 失败不置标志），但**真窗口一次没点过**——rc6 的 `pause_services` 停服超时路径只有单测，没有端到端证据 |
 | U2 | 开机自启 | 未注册；`tools/start-headless.ps1` 真机未跑通（`schtasks /TR` 嵌套引号报 `-2147467259`） | WMI 起的进程重启即消失 |
-| U3 | DSH MCP 连接导入 | 未导入（需人类授权） | 现在 DSH 尚未接上这个控制台 |
-| U4 | rc3 / rc4 / rc5 / rc6 跨机闭环 | 未重跑 | 跨机证据仍是 rc2 时期的 |
+| U3 | DSH MCP 连接导入 | **rc9 已完成**：`json-bigfish-council` 已导入（指向 `127.0.0.1:3098` 回环跳板），health `healthy`，闭环 C 用真实 DSH 工具调用跑通 | 可用 `mcp_connector_disconnect(key="json-bigfish-council")` 回滚；跳板 `tools/bfc-proxy.mjs` 自身不鉴权，安全性完全依赖「只绑回环」 |
+| U4 | rc3–rc8 跨机闭环 | **rc9 已重跑并通过**（见 4.5 节） | rc9 换了 MCP 传输层后链路仍可用，三条闭环全绿 |
 | U5 | 平台 B 的完整回归 | **rc8 期已由 CI 承担**：`windows-latest` 上 Python 3.11 与 3.13 各跑一遍 322 项，两遍都是 `OK (skipped=1)`（183.951s / 197.687s），见第 4.4 节。**rc9 的 346 项已由 CI 跑完**（run `46184937497`，Windows 两档 `190.663s` / `183.846s`，均 `OK (skipped=1)`）；此前 run `45812528363` 的 345 项也全绿。另有一份本机 Windows 11 真机 346 项全绿（176.258s） | 覆盖的是 GitHub 托管 runner 的 Windows Server 镜像，不是用户那台装了 PySide6 6.12.0 的 Windows 11；GUI 冒烟在 runner 上通过，真窗口仍未人眼确认（U1） |
 | U9 | 平台 B 复跑新增用例 | **rc8 已做**（322 项两版本都跑完，含 rc7 的 28 项与 rc8 的 27 项）；**rc9 已做（真机）**——新增的 24 项（`test_v011_rc9.py` 15 + `test_v011_rc9_socket.py` 9）在本人 Windows 11 / Py 3.13.11 上随 346 项一起跑过，`Ran 346 tests in 176.258s / OK (skipped=1)`。socket 那 9 项起的是真 uvicorn 进程，Windows 上要盯端口释放与子进程编码 | rc9 的协议层修复在 Windows 上是否同样成立，目前无证据 |
 | U6 | 平台 B 静态检查 | **已补齐**：`pyflakes bigfish tools tests` 零输出（退出码 0，pyflakes 4.1.0）、`compileall -q` 退出码 0 | Windows 侧的名字类检查与平台 A 同口径 |

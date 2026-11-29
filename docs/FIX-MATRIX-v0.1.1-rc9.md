@@ -116,7 +116,7 @@ MCP 规范对 Streamable HTTP 的要求是：凭据无效回 401，客户端据�
 | rc6/rc7/rc8 三个 tag 的祖先链 | **改不了** | 改写历史会让已发布附件哈希与 tag 指向全部失效。rc9 起改为线性追加并记录分界点 |
 | 平台 B（Windows 真机）复跑 346 项 | **未做** | 公司机与家里机 Tailscale 均离线；由 GitHub Actions 的 `windows-latest` 承担 |
 | GUI 真窗口人工验收 | **未做** | 只有离屏 9/9，需要显示器前的人点一遍 |
-| 跨设备 MCP 闭环重跑 | **未做** | 两台 Windows 都不在线 |
+| 跨设备 MCP 闭环重跑 | **已做（2026-11-29）** | 家里 Windows 11 上线后用 Tailscale Serve 打通，三条闭环全绿；详见 `docs/CROSS-HOST-MCP-LOOP-rc9.md` |
 | exe 打包 | **未做** | 需要 Windows 构建机 |
 | 维护期 503 的独立断言 | **未覆盖** | 间接由恢复期测试覆盖，但没有直接断言 MCP 那条分支 |
 

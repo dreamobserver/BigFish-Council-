@@ -72,7 +72,8 @@ Starlette 的 `redirect_slashes` 会先回 307，官方客户端不跟。`Route`
 
 ### 仍未做
 
-- GUI 真窗口人工验收、跨设备 MCP 闭环重跑、exe 打包——都还是空的。
+- GUI 真窗口人工验收、exe 打包——都还是空的。
+- 跨设备 MCP 闭环**已经不是空的**：2026-11-29 经 Tailscale Serve 从 VPS 打通到家用 Windows 11，三条闭环（只读 6/6、claim+heartbeat 9/9、claim→cancel→确认→submit(cancelled)、以及 DSH 原生 MCP 工具调用）全绿，记录在 `docs/CROSS-HOST-MCP-LOOP-rc9.md`。
 - `AUDIT-RC8-03`（rc8 tag 落在无父提交上）：历史提交补救不了，rc9 起改在真实线性历史上打 tag。
 - `AUDIT-RC8-04`（移动端口径）：核对后确认 `docs/ARCHITECTURE-FUTURE.md:889` 已写「apk — 未实现」，
   README/CHANGELOG 也没有夸大说法，**只补了一句口径**，没改代码。

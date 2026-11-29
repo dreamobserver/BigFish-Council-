@@ -221,6 +221,43 @@ rc8 第一次推 CI 时 `windows-latest` 红了 3 项，全是编码/超时，**
 
 ---
 
+### 5.5 跨设备 MCP 闭环（2026-11-29，真机，非回环）
+
+前几版一直写着「跨设备闭环未重跑，证据是 rc2 时期的」。rc9 换了 MCP 传输层之后重跑了一次，链路是：
+
+```
+VPS 容器 (Debian 12)  ──Tailscale──▶  家用 Windows 11 (100.64.0.12:3096)
+                                        └─ tailscale serve --tcp 3096 tcp://127.0.0.1:3096
+                                            （仅 tailnet，无 Funnel、无公网监听）
+```
+
+对端：Windows 11 `10.0.26200` / Python 3.13.11 / SQLite 3.51.0 / `0.1.1-rc9`，
+独立数据目录（不是生产库），执行器 `executor-e0f39a5e`（role=executor）。
+
+| # | 环节 | 结果 |
+|---|---|---|
+| 1 | `curl http://100.64.0.12:3096/health` | HTTP 200，0.299s，`version=0.1.1-rc9`，`db=ok`，`watchdog=true` |
+| 2 | `tools/remote_check.py`（无 `--task-id`） | 6/6；含「无 token 被拒 HTTP 401」「tools/list 恰 5 个工具」「无审批/提权工具」 |
+| 3 | `tools/remote_check.py --task-id <A>` | 9/9；`ticket_id=tk-a563ea9a12ef`，心跳幂等 `replayed=True lease_equal=True` |
+| 4 | 闭环 B：claim → 人工 `cli cancel` → 心跳读到 `cancel_ack_required` → `submit(cancelled)` | `RUNNING` → `CANCELLING` → `CANCELLED`；其后同一张票心跳报「执行票已被撤销」 |
+| 5 | 闭环 C：DSH 原生 MCP 工具调用 | 导入 `json-bigfish-council`（`127.0.0.1:3098` 跳板），health `healthy`；`claim → heartbeat(幂等重放) → heartbeat(cancel) → submit(cancelled) → task_status` 全部成功 |
+
+三个闭环**没有一次**提交 `completed`：A 停在心跳（120s 后按心跳超时转 `BLOCKED`，这是 P1-5.1 的预期），
+B 与 C 都收在 `cancelled`。**没有把联调写成业务完成，看板没被污染。**
+
+Windows 侧数据库核对（`sqlite3` 直读，不是接口回显）：
+
+```
+tasks: 3 条（BLOCKED / CANCELLED / CANCELLED）
+runs : 3 条（running / cancelled / cancelled）
+audit: 7 条（db.key_healed、executor.registered、3×approval.approve、2×task.cancelling）
+tickets: 3 张，revoked_at 全部已置
+```
+
+完整原始记录（含命令与输出）在 `docs/CROSS-HOST-MCP-LOOP-rc9.md`。
+
+仍要说清边界：这是**同一台家用 Windows 11**（Py 3.13.11），不是公司那台 Py 3.14.6；
+公司机 Tailscale 离线，所以第三台环境的复跑仍然没做。
 ## 6. 与 rc8 的差异
 
 | 项 | rc8 | rc9 |
@@ -242,10 +279,10 @@ rc8 第一次推 CI 时 `windows-latest` 红了 3 项，全是编码/超时，**
 | 平台 B 346 项 | **已做（真机 + CI）** | 真机：本人 Windows 11 / Py 3.13.11 `Ran 346 tests in 176.258s` + `OK (skipped=1)`（§5.1.1）；CI：run `46184937497` 两档 `190.663s` / `183.846s` 均 `OK (skipped=1)`（§5.1）|
 | 平台 C 公司机 Py3.14.6 | **未跑** | 公司笔记本 Tailscale 离线；本轮跑的是家里台式机 |
 | GUI 真窗口 | **未做** | 只有 offscreen 9/9；托盘、最小化、退出确认需要人点 |
-| 跨设备 MCP 闭环 | **未做** | rc2 时期曾 11/11，本轮未重跑 |
+| 跨设备 MCP 闭环 | **已做（2026-11-29）** | 三条闭环全绿：只读 6/6、claim+heartbeat 9/9、claim→cancel→确认→submit(cancelled)；并用导入的 DSH MCP 连接实调五个工具。见 §5.5 |
 | 维护期 503 的 MCP 断言 | **未覆盖** | 间接由恢复期测试覆盖，无直接断言 |
 | exe 打包 | **未做** | 需 Windows 构建机 |
-| DSH 端实际握手 | **未做** | 本机只有官方 SDK 客户端，没接真实 DSH Connector |
+| DSH 端实际握手 | **已做（2026-11-29）** | 已导入 `json-bigfish-council`（经 127.0.0.1:3098 跳板），health `healthy`，五工具全通 |
 
 ---
 

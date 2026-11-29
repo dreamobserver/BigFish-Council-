@@ -20,7 +20,9 @@ Windows 本地控制中心 + Tailscale 私网 + VPS DSH 执行器。
 > 平台 A（Debian 12 / Python 3.11.2）**346 项全绿**：`Ran 346 tests in 176.103s` + `OK (skipped=1)`。
 > 平台 B 由 GitHub Actions 的 `windows-latest` 承担，详见 [docs/TEST-REPORT-v0.1.1-rc9.md](docs/TEST-REPORT-v0.1.1-rc9.md) §5。
 >
-> **rc9 仍是发布候选，不是生产版。** 还欠：公司机（Windows 11 / Python 3.14.6）真机复跑、GUI 真窗口验收、跨设备 MCP 闭环重跑、exe 打包。详见 [AUDIT.md](AUDIT.md) §5 与 [docs/DELIVERY-v0.1.1-rc9.md](docs/DELIVERY-v0.1.1-rc9.md) §6。
+> **跨设备 MCP 闭环已打通**（2026-11-29）：VPS → Tailscale Serve → 家用 Windows 11，只读 6/6、claim+heartbeat 9/9、claim→cancel→确认→submit(cancelled) 全绿，并已导入 DSH 原生 MCP 连接实调五个 `council_*` 工具。记录见 [docs/CROSS-HOST-MCP-LOOP-rc9.md](docs/CROSS-HOST-MCP-LOOP-rc9.md)。
+>
+> **rc9 仍是发布候选，不是生产版。** 还欠：公司机（Windows 11 / Python 3.14.6）真机复跑、GUI 真窗口验收、exe 打包。详见 [AUDIT.md](AUDIT.md) §5 与 [docs/DELIVERY-v0.1.1-rc9.md](docs/DELIVERY-v0.1.1-rc9.md) §6。
 
 ---
 
@@ -261,7 +263,8 @@ BFC_BASE_URL=http://100.64.0.11:3096 BFC_TOKEN=<执行器 token> \
 | `docs/DELIVERY-v0.1.1-rc9.md` | **rc9 交付说明：MCP 换官方 SDK、审查身份失败关闭、346 项证据、仍需人工四项** |
 | `docs/FIX-MATRIX-v0.1.1-rc9.md` | **rc9 修复总表：AUDIT-RC8-01/02/03/04/05/06 + R9-01～R9-04，逐条给文件行号、回归测试与状态** |
 | `docs/DIFF-SUMMARY-v0.1.1-rc9.md` | **rc9 代码 Diff 摘要（按文件给真实代码片段，含 mcp_adapter.py 全貌）** |
-| `docs/TEST-REPORT-v0.1.1-rc9.md` | **rc9 测试报告：346 项逐文件统计、新增 24 项逐条、测试质检、平台 B** |
+| `docs/TEST-REPORT-v0.1.1-rc9.md` | **rc9 测试报告：346 项逐文件统计、新增 24 项逐条、测试质检、平台 B、§5.5 跨设备闭环** |
+| `docs/CROSS-HOST-MCP-LOOP-rc9.md` | **跨设备 MCP 闭环实测记录（VPS → Tailscale Serve → Windows 11）：三条闭环原始命令与输出** |
 | `docs/SECURITY-REVIEW-v0.1.1-rc9.md` | **rc9 安全复审：审查身份提权、401 语义、维护期 503、残余风险 R1–R8** |
 | `docs/MIGRATION-v0.1.1-rc9.md` | rc8 → rc9 迁移（schema 未变，但三处语义变化要查） |
 | `docs/ROLLBACK-v0.1.1-rc9.md` | rc9 → rc8 回滚步骤、风险与「只回滚一部分」的路径 |

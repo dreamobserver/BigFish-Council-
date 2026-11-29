@@ -88,7 +88,7 @@ role_for_db_row("reviewer", "",      None)      ->  reviewer_gemini
 | R4 | `_sdk_supported_methods()` 用反射，SDK 结构大改时会退回保守清单（四方法） | 低 | 有兜底 | 保持 |
 | R5 | 维护期 503 无独立断言 | 低 | 未覆盖 | 补一条 MCP 层断言 |
 | R6 | GUI 真窗口验收未做（托盘/最小化/退出） | 低 | 未做 | 人工验收 |
-| R7 | 跨设备 MCP 闭环未重跑；本轮所有 MCP 证据都在回环 | 中 | 未做 | 机器在线时 `tools/remote_check.py --task-id=...` |
+| R7 | 跨设备 MCP 闭环 | 中 | **已验证（2026-11-29）** | Tailscale Serve `--tcp`（非 Funnel）打通 VPS→家用 Windows 11；只读 6/6、claim+heartbeat 9/9、cancel 确认链路、DSH 原生 MCP 五工具全通；三条闭环均未用 `completed`，未污染看板。链路上无公网监听 |
 | R8 | 公司机 Py3.14.6 未跑 346 项 | 中 | 未做 | 本人 Windows 11 真机已跑 346 项全绿（Py 3.13.11），CI 的 `windows-latest` 两档也已 346 全绿（run 46184937497）；CI 只覆盖 GitHub 托管镜像，不覆盖用户那台装了 PySide6 6.12.0 的 Windows 11。Windows 专属路径（msvcrt 槽位锁、icacls、TerminateProcess 退出码）在两处都跑到，差异只在真实用户环境留待人工确认 |
 
 ---
