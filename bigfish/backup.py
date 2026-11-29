@@ -483,6 +483,10 @@ def restore_bundle(db: Database, path: str | Path, key_path: str | Path | None =
     had_prerestore = False
     # 回滚也失败时保留维护模式：宁可拒绝服务，也不让一个状态不明的库继续接写
     keep_maintenance = False
+    # RC10-P0-2：标记「已经走到成功 return 那一步」。
+    # 成功返回之后 finally 还会执行一次租约回收，如果那一步失败，
+    # 光靠返回值改变不了任何事——必须把已经构造好的成功结果降级成异常。
+    ok_return = False
 
     db.enter_maintenance("正在从备份恢复数据库")
     try:
@@ -576,7 +580,20 @@ def restore_bundle(db: Database, path: str | Path, key_path: str | Path | None =
             if verdict is None or str(verdict[0]).lower() != "ok":
                 raise RestoreError(f"恢复后完整性校验失败：{verdict and verdict[0]}")
 
-            return {
+            # ---- 6) 「恢复完成」不等于「服务可以接单」 ----
+            # RC10-P0-2：原来只把文件换完就当成功返回，连接可能是关着的、
+            # 写者租约可能已经被别的进程抢走。这两种情况下返回 success，
+            # 上层就会解维护并把请求放进来，等于让一个不设防的实例接单。
+            # 这里只能查连接状态：此刻仍握着独占锁，自己去抢共享租约必然失败。
+            # 租约的复核与失败降级放在 finally（独占锁释放之后）。
+            if not db.is_open:
+                raise RestoreError("恢复后数据库连接未打开，拒绝判定为成功")
+
+            # 结果先建好再 return：finally 里抢回租约后要回填真实状态，
+            # 这里先占位（此刻我们仍握着独占锁，lease_held 必然是 False）。
+            result = {
+                "db_open": db.is_open,
+                "lease_held": False,
                 "restored": True,
                 "restore_epoch": new_epoch,
                 "key_rotated": bool(key_installed),
@@ -594,6 +611,8 @@ def restore_bundle(db: Database, path: str | Path, key_path: str | Path | None =
                                     if had_prerestore else None),
                 "key_backup_path": str(key_backup) if key_backup else None,
             }
+            ok_return = True
+            return result
         except BaseException as exc:
             # 回滚必须成对：库文件与密钥文件要么一起回到恢复前，要么一起前进。
             # 先确保连接关掉，否则 Windows 上 os.replace 会撞文件占用。
@@ -637,6 +656,10 @@ def restore_bundle(db: Database, path: str | Path, key_path: str | Path | None =
                 raise RestoreError(
                     "恢复失败且回滚未完全成功：" + "；".join(rollback_errors)
                     + f"（原始错误：{exc}）") from exc
+            # RC10-P0-2：回滚「成功」也分两种。文件回去了但连接没重开，
+            # 退维护就等于放一个没有数据库的实例接单，同样要留维护。
+            if not db.is_open:
+                keep_maintenance = True
             raise
         finally:
             if staging.exists():
@@ -647,10 +670,28 @@ def restore_bundle(db: Database, path: str | Path, key_path: str | Path | None =
     finally:
         # 无论成功失败都要把写者租约抢回来：否则本实例退出「在用」名单，
         # 另一个进程就能在我们眼皮底下把库换掉（F-06）。
+        lease_err = None
         try:
             db.resume_lease()
-        except Exception:            # pragma: no cover - 进程正在退出时可能失败
-            pass
+        except Exception as exc:
+            lease_err = str(exc) or exc.__class__.__name__
+        if not db.lease_held:
+            lease_err = lease_err or '租约未生效'
+        if lease_err is not None:
+            # RC10-P0-2：原来这里直接 swallow，租约抢不回来也照样退维护，
+            # 于是服务带着「别人可以随时换掉我的库」的状态接单。
+            keep_maintenance = True
+            if ok_return:
+                # 已经构造好成功结果：不能再改返回值的形态，
+                # 唯一诚实的做法是把「成功」变成异常。
+                raise RestoreError(
+                    f'恢复已写入，但未能重新取得写者租约（{lease_err}）；'
+                    '服务保持维护模式，请人工确认后再解除')
+        if ok_return:
+            # 租约是在独占锁释放之后才抢回来的，成功结果要回填真实状态，
+            # 否则调用方看到 lease_held=False 会以为自己被判成了坏状态。
+            result["lease_held"] = db.lease_held
+            result["db_open"] = db.is_open
         if not keep_maintenance:
             db.exit_maintenance()
 

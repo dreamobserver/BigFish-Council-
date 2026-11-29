@@ -303,12 +303,28 @@ def create_app(council: Council, watchdog_interval: float | None = None) -> Fast
             ok = False
         wd = getattr(council, "_watchdog", None)
         maint = council.db.in_maintenance()
+        # RC10-P0-2：只看「能不能跑一句 SELECT 1」不够。恢复中途失败可能留下
+        # 连接已关闭、或写者租约已被别的进程拿走的中间态，这两种情况下
+        # 服务其实接不了单，必须报 degraded 而不是 ok。
+        db_open = bool(getattr(council.db, "is_open", True))
+        lease = bool(getattr(council.db, "lease_held", True))
+        healthy = ok and db_open and lease
+        # 维护态优先：维护期间本来所有写请求都 503，此时连接/租约状态
+        # 无论怎样都不该把客户端的话术从「维护中」改成「降级」。
+        if maint:
+            status = "maintenance"
+        elif not healthy:
+            status = "degraded"
+        else:
+            status = "ok"
         return {
-            "status": "maintenance" if maint else ("ok" if ok else "degraded"),
+            "status": status,
             "service": SERVICE,
             "version": __version__,
             "time": time.time(),
             "db": "ok" if ok else "error",
+            "db_open": db_open,
+            "lease": lease,
             "watchdog": bool(wd and wd.is_alive()),
             "maintenance": maint,
             # 不返回任何任务、令牌或配置细节
@@ -361,8 +377,14 @@ def create_app(council: Council, watchdog_interval: float | None = None) -> Fast
 
 
 def _owned_status(council: Council, ex: dict, task_id: str) -> dict:
-    """任务状态只给自己的执行器看；未分配任务对执行器一律 403（P1-3.3）。"""
-    t = council.get_task(task_id)
+    """任务状态只给自己的执行器看；未分配任务对执行器一律 403（P1-3.3）。
+
+    RC10：轮询路径改用 get_task_status_row()——只跑一条 SQL。
+    get_task() 要额外装配 votes/reviews/runs/approval 四条查询，
+    执行器每几秒轮一次，纯属浪费。"""
+    t = council.get_task_status_row(task_id)
+    if t is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
     owner = t.get("executor_id")
     if not owner or owner != ex.get("id"):
         raise HTTPException(status_code=403, detail="任务不属于该执行器")

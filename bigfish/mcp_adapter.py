@@ -221,7 +221,10 @@ def dispatch_tool(council: Council, ex: dict, name: str, args: dict) -> Any:
         tid = args.get("task_id")
         if not tid:
             raise CouncilError("缺少 task_id")
-        t = council.get_task(tid)
+        # RC10：轮询只取状态行（1 条 SQL），不装配 reviews/runs/approval。
+        t = council.get_task_status_row(tid)
+        if t is None:
+            raise CouncilError("任务不存在")
         owner = t.get("executor_id")
         if not owner or owner != ex.get("id"):
             raise CouncilError("任务不属于该执行器")

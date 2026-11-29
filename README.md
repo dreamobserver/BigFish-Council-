@@ -1,28 +1,26 @@
-# BigFish Council / 大肥鱼议事厅 v0.1.1-rc9
+# BigFish Council / 大肥鱼议事厅 v0.1.1-rc10
 
 Windows 本地控制中心 + Tailscale 私网 + VPS DSH 执行器。
 人类在本机批准，云端只能领取**已批准**的任务，回传结果后仍需人类验收。
 
 全程不开放任何公网端口，不使用 Tailscale Funnel。
 
-> **rc9 是第七轮硬化：把 MCP 协议层从手写 JSON-RPC 换成官方 SDK，并修掉审计指出的提权口子。**
+> **rc10 是第八轮硬化：修掉三个「看起来能用、其实已经在骗人」的现场。**
 > 本版只修不重写，schema 未变（仍 v4），数据库不需要迁移。
 >
-> - **AUDIT-RC8-01（P1）** `requirements.txt` 早就声明了官方 `mcp` SDK，但 `server.py` 一直手写 initialize / ping / tools/list / tools/call，全仓 `import mcp` 零命中。协议演进跟不上、错误码靠自己维护。新增 `bigfish/mcp_adapter.py`（533 行）承载传输层，业务只留 `dispatch_tool()` 一个入口，REST 与 MCP 共用；`server.py` 从 630 行降到 393 行。
-> - **AUDIT-RC8-02（P1）** 未知 reviewer model 是失败开放：`role_for_db_row("reviewer","weird","unknown")` 返回 Gemini——写错一列就白拿审查票权。改成失败关闭：只有「显式 model」或「名称唯一可辨」两条路径能映射，其余落到零权限哨兵 `DENIED_ROLE` 并写审计。注册入口 `register_executor` 同步改成同一套判定。
-> - **AUDIT-RC8-06（P1）** MCP 只有 FastAPI `TestClient` 覆盖，从来没有真实客户端握手。新增 `tests/test_v011_rc9_socket.py`：进程内起真 uvicorn（真 socket、真端口）+ 客户端用**官方 mcp SDK**，协议层由第三方实现验收，不是自己测自己。
-> - **R9-01（P1，换 SDK 暴露）** `StreamableHTTPSessionManager.run()` 每个实例只能进一次，第二次请求抛 `RuntimeError`。改成每请求新建（stateless 本就不存会话），顺带去掉对 app lifespan 的依赖。
-> - **R9-02（P1，换 SDK 暴露）** 鉴权失败回 `200 + error` 时，官方 SDK 客户端会因 `id: null` 触发 pydantic 校验错并**挂死不返回**（实测挂满 3 分钟被外部砍）。按 MCP 规范改成 `HTTP 401`。
-> - **R9-03 / R9-04（P2）** 用 `Route` 替代 `Mount`（精确路径不再先回 307）；维护期改成 `503 + Retry-After: 15`，执行器不会把「有响应」误当成「票到手了」。
-> - **AUDIT-RC8-03（发布流程）** rc8 的 tag 落在**无父提交**上（每版都在公开副本里 `git init` 单提交 `push -f`）。rc9 起改为在已有远端历史上**线性追加**提交，`git diff v0.1.1-rc8 v0.1.1-rc9` 从此可用。历史三个 tag 无法补救（改写会让已发布附件哈希失效），在此记录分界点。
+> - **RC10-P0-1（P1）** 旧页面能给新版本投批准票：打开 v1 → 任务被后台改到 v2 → 从旧页面点「通过」，票记进了 v2，页面刷新才报错。`add_review()` 的 `version` 参数从 rc1 起就在，但**没有任何调用方传过它**，服务端只能按「当前最新版本」落票。现在服务端在同一事务内比对 `v != task["current_version"]` 即拒；GUI 把编辑器装载的版本随票提交，被拒后自动刷新页面。
+> - **RC10-P0-2（P1）** 恢复失败后服务误报可用：库连接已关闭、维护态却被解除；写者租约没抢回来却返回 `restored=True`。`finally` 里 `resume_lease()` 原来包在 `try/except: pass` 里——`except: pass` 是这套代码里最贵的三个字符。现在抢不回租约就保留维护态，已走到成功返回的把「成功」升级成 `RestoreError`；`/health` 新增 `db_open` / `lease` 两个字段，这类状态判 `degraded`。
+> - **RC10-P0-3（P2）** 审批页漏掉真实待办：一条待审批之后新增 201 条草稿，页面显示「暂无待办」，而数据库里明明查得到。`ApprovalPage.refresh()` 原来取全量 200 条再内存过滤，草稿把待审批挤出窗口；改成交给 SQL 的 `statuses` 过滤。
+> - **两处去重**：监控页切入时刷新两次 → 删掉 `goto()` 里的二次 `refresh()`；REST 与 MCP 状态轮询各跑 6 条 SQL → 改走 `get_task_status_row()`（1 条），所有权判定保留。
+> - **两个顺带修**：`_stash_draft()` 一直按三元组解包两元组 `_loaded`（靠空值短路才没炸，页面首次真正加载就 `ValueError`）；切到「没有任务」时 `_loaded` 未清空，可能拿上一条任务的版本号投票。
 >
-> **测试从 322 项涨到 346 项**，v0.1.0 的 21 项原样在位，无删除、无跳过、无放宽断言（唯一被改的旧断言 `selfcheck.py` 的 `st == 200` → `401` 是修对了缺陷本身）。
-> 平台 A（Debian 12 / Python 3.11.2）**346 项全绿**：`Ran 346 tests in 176.103s` + `OK (skipped=1)`。
-> 平台 B 由 GitHub Actions 的 `windows-latest` 承担，详见 [docs/TEST-REPORT-v0.1.1-rc9.md](docs/TEST-REPORT-v0.1.1-rc9.md) §5。
+> **测试从 346 项涨到 365 项**，v0.1.0 的 21 项原样在位，无删除、无跳过、无放宽断言。
+> 平台 A（Debian 12 / Python 3.11.2）**365 项全绿**：`Ran 365 tests in 187.446s` + `OK (skipped=1)`，退出码 0。
+> 平台 B（Windows 11 真机 / Python 3.13.11）上一版 rc9 跑通了 346 项；rc10 的 365 项**尚未在真机复跑**，详见 [docs/TEST-REPORT-v0.1.1-rc10.md](docs/TEST-REPORT-v0.1.1-rc10.md) §7。
 >
-> **跨设备 MCP 闭环已打通**（2026-11-29）：VPS → Tailscale Serve → 家用 Windows 11，只读 6/6、claim+heartbeat 9/9、claim→cancel→确认→submit(cancelled) 全绿，并已导入 DSH 原生 MCP 连接实调五个 `council_*` 工具。记录见 [docs/CROSS-HOST-MCP-LOOP-rc9.md](docs/CROSS-HOST-MCP-LOOP-rc9.md)。
+> **跨设备 MCP 闭环**（rc9 打通，记录见 [docs/CROSS-HOST-MCP-LOOP-rc9.md](docs/CROSS-HOST-MCP-LOOP-rc9.md)）在 rc10 **尚未重跑**——本轮改了状态轮询路径与 `/health` 字段，应该在真机上再验一次才算数。
 >
-> **rc9 仍是发布候选，不是生产版。** 还欠：公司机（Windows 11 / Python 3.14.6）真机复跑、GUI 真窗口验收、exe 打包。详见 [AUDIT.md](AUDIT.md) §5 与 [docs/DELIVERY-v0.1.1-rc9.md](docs/DELIVERY-v0.1.1-rc9.md) §6。
+> **rc10 仍是发布候选，不是生产版。** 还欠：平台 B 复跑 365 项、CI 双平台回归、GUI 真窗口验收、exe 打包、rc10 上的跨设备闭环。详见 [AUDIT.md](AUDIT.md) §5 与 [docs/DELIVERY-v0.1.1-rc10.md](docs/DELIVERY-v0.1.1-rc10.md) §6。
 
 ---
 
@@ -30,11 +28,11 @@ Windows 本地控制中心 + Tailscale 私网 + VPS DSH 执行器。
 
 唯一的正式分发渠道是本仓库的 **GitHub Release**，不额外挂任何分发站点：
 
-<https://github.com/dreamobserver/BigFish-Council-/releases/tag/v0.1.1-rc9>
+<https://github.com/dreamobserver/BigFish-Council-/releases/tag/v0.1.1-rc10>
 
 | 附件 | 用途 |
 | --- | --- |
-| `bfc-src-v011rc9.zip` | rc9 完整源码树。解压即用，不需要 git |
+| `bfc-src-v011rc10.zip` | rc10 完整源码树。解压即用，不需要 git |
 | `SHA256SUMS.txt` | 上一条 zip 的 sha256，外加包内每个文件的逐行 sha256（可 sha256sum -c 校验） |
 
 > 每个附件的**文件数与 sha256 以 Release 页与本包内 `SHA256SUMS.txt` 为准**——
@@ -260,6 +258,13 @@ BFC_BASE_URL=http://100.64.0.11:3096 BFC_TOKEN=<执行器 token> \
 | `build.ps1` | PyInstaller 打包脚本 |
 | `docs/DELIVERY-v0.1.1.md` | **本版交付说明：逐阶段的改动/测试/迁移/回滚/未完成** |
 | `docs/AUDIT-CODEX-v0.1.1-rc8.md` | **rc9 的起点：Codex 对 rc8 的第三方审计原文（六条意见，185 行）** |
+| `docs/DELIVERY-v0.1.1-rc10.md` | **rc10 交付说明：三条 P0 修复、365 项证据、仍需人工五项** |
+| `docs/FIX-MATRIX-v0.1.1-rc10.md` | **rc10 修复总表：RC10-P0-1/2/3 + 两处去重 + 两个顺带修，逐条给代码位置、回归测试与状态** |
+| `docs/DIFF-SUMMARY-v0.1.1-rc10.md` | **rc10 代码 Diff 摘要：六文件 +124/-15，按现场给代码与实测输出** |
+| `docs/TEST-REPORT-v0.1.1-rc10.md` | **rc10 测试报告：365 项逐文件统计、新增 19 项逐条、测试质检、未验证项** |
+| `docs/SECURITY-REVIEW-v0.1.1-rc10.md` | **rc10 安全复审：版本漂移投票、恢复失败态、待办饥饿，残余风险 R1-R8** |
+| `docs/MIGRATION-v0.1.1-rc10.md` | rc9 → rc10 迁移（schema 未变，但四处语义变化要查） |
+| `docs/ROLLBACK-v0.1.1-rc10.md` | rc10 → rc9 回滚步骤、风险与「只回滚一条」的路径 |
 | `docs/DELIVERY-v0.1.1-rc9.md` | **rc9 交付说明：MCP 换官方 SDK、审查身份失败关闭、346 项证据、仍需人工四项** |
 | `docs/FIX-MATRIX-v0.1.1-rc9.md` | **rc9 修复总表：AUDIT-RC8-01/02/03/04/05/06 + R9-01～R9-04，逐条给文件行号、回归测试与状态** |
 | `docs/DIFF-SUMMARY-v0.1.1-rc9.md` | **rc9 代码 Diff 摘要（按文件给真实代码片段，含 mcp_adapter.py 全貌）** |
@@ -313,7 +318,7 @@ cd D:\BigFishCouncil\bigfish-council
 .\.venv\Scripts\python.exe -m unittest discover -s tests -t . -v
 ```
 
-**346 个用例**（v0.1.0 原有 21 项全部保留，逐版累加，无 skip / 无 expectedFailure）
+**365 个用例**（v0.1.0 原有 21 项全部保留，逐版累加，无 skip / 无 expectedFailure）
 
 | 文件 | 数量 | 覆盖 |
 | --- | --- | --- |
@@ -337,6 +342,7 @@ cd D:\BigFishCouncil\bigfish-council
 | `test_v011_rc8.py` | 27 | Windows 句柄竞态 2 + 未知角色失败关闭 7 + 控制台解码 6 + ACL 匹配 6 + 编码兜底 4 + 时钟粒度 2 |
 | `test_v011_rc9.py` | 15 | **rc9 新增**：未知审查身份失败关闭 10 + 注册入口同源 5 |
 | `test_v011_rc9_socket.py` | 8 | **rc9 新增**：真 uvicorn + 官方 SDK 客户端，协议协商 / 工具 schema / 完整闭环 / 幂等 / isError / 鉴权 / 越权 |
+| `test_v011_rc10.py` | 19 | **rc10 新增**：审查票版本漂移 6 + 真 GUI 旧页面投票 1 + 恢复失败态与 /health 三态 6 + 审批页饥饿 3 + 去重 3 |
 
 自检 16 项：
 
@@ -351,9 +357,9 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe tools\gui_smoke.py
 ```
 
-平台 A（Debian 12 / Python 3.11.2 / SQLite 3.40.1）**rc9 的 346 项全绿**（实测 `Ran 346 tests in 176.103s` + `OK (skipped=1)`，退出码 0）。
+平台 A（Debian 12 / Python 3.11.2 / SQLite 3.40.1）**rc10 的 365 项全绿**（实测 `Ran 365 tests in 187.446s` + `OK (skipped=1)`，退出码 0）。
 平台 B 由 GitHub Actions 的 `windows-latest` × Python 3.11 / 3.13 承担，每次推送都重跑；rc8 期第一次推 CI 就在 Windows 上暴露了两个真缺陷（cp1252 编码崩溃、时钟粒度误判），修完五个 job 全绿——这条通道是有效的。
-平台 C（公司机 Windows 11 / Python 3.14.6）rc8 之后未复跑，机器 Tailscale 离线。
+平台 C（公司机 Windows 11 / Python 3.14.6）rc8 之后未复跑，机器 Tailscale 离线。**rc10 的 365 项也尚未在真机复跑。**
 结果见 [AUDIT.md](AUDIT.md) §4 与 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 7. 安全边界（必读）
@@ -365,17 +371,17 @@ $env:QT_QPA_PLATFORM = "offscreen"
 - **备份包不加密**，里面有任务正文与 Prompt。靠文件系统权限保护，导出后请自行看管。
 - 详见 [docs/SECURITY-REVIEW-v0.1.1.md](docs/SECURITY-REVIEW-v0.1.1.md)；
   rc6 这一批的安全语义（Astra 五问 F-05～F-09 逐条、Q1–Q8 现状、Windows 侧残余风险）见
-  [docs/SECURITY-REVIEW-v0.1.1-rc6.md](docs/SECURITY-REVIEW-v0.1.1-rc6.md)。；rc9 这一批见 [docs/SECURITY-REVIEW-v0.1.1-rc9.md](docs/SECURITY-REVIEW-v0.1.1-rc9.md)。
+  [docs/SECURITY-REVIEW-v0.1.1-rc6.md](docs/SECURITY-REVIEW-v0.1.1-rc6.md)。rc9 这一批见 [docs/SECURITY-REVIEW-v0.1.1-rc9.md](docs/SECURITY-REVIEW-v0.1.1-rc9.md)；rc10 这一批（版本漂移投票 / 恢复失败态 / 待办饥饿）见 [docs/SECURITY-REVIEW-v0.1.1-rc10.md](docs/SECURITY-REVIEW-v0.1.1-rc10.md)。
 
 ## 8. 升级
 
-### 8.1 从任一历史版本升到 rc9
+### 8.1 从任一历史版本升到 rc10
 
 1. 停掉所有进程（GUI、headless、任何打开着数据库的东西）；
 2. **完整备份数据目录**（含 `secrets\ticket.key`）；
 3. 换代码；
 4. 首次启动自动迁移：schema 1 → 2 → 3 → 4，全部只 ADD COLUMN + 建表建索引，不重建表；
-5. 跑 `python -m unittest discover -s tests -t .`，期望 `Ran 346 tests` + `OK`。
+5. 跑 `python -m unittest discover -s tests -t .`，期望 `Ran 365 tests` + `OK`。
 
 **rc6 → rc7 没有 schema 变化**（SCHEMA_VERSION 仍 4、BACKUP_FORMAT_VERSION 仍 4）：
 rc6 只改行为，数据库不用迁移。新增的磁盘痕迹只有租约文件：

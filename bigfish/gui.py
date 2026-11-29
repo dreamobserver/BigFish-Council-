@@ -617,7 +617,13 @@ class CouncilPage(QWidget):
         cur = getattr(self, "_loaded", None)
         if not cur:
             return
-        tid, version, model = cur
+        # _loaded 是 (tid, version) 两元组——这里原来按三元组解包，
+        # 一直靠 `not cur` 短路才没炸；页面第一次真正加载就 ValueError（rc10）。
+        tid, version = cur[0], cur[1]
+        for model in MODEL_KEYS:
+            self._stash_one(tid, version, model)
+
+    def _stash_one(self, tid: str, version: int, model: str) -> None:
         if model not in MODEL_KEYS:
             return
         ed = getattr(self, f"editor_{model}", None)
@@ -643,12 +649,17 @@ class CouncilPage(QWidget):
         self._stash_draft()
         tid = self.task_box.currentData()
         if not tid:
+            # 切到「没有任务」时要清空 _loaded，否则下一次保存会拿上一条
+            # 任务的版本号去投票（rc10 顺带修）。
+            self._loaded = None
             return
         try:
             t = self.win.council.get_task(tid)
         except CouncilError:
             return
         version = t["current_version"]
+        # RC10-P0-1：记住「这次页面加载的是哪个版本」，保存时随票一起提交。
+        # 不传的话服务端只能按最新版本落票，旧页面就会给新版本投票。
         self._loaded = (tid, version)
 
         self.v1.clear()
@@ -706,13 +717,20 @@ class CouncilPage(QWidget):
         if not content:
             QMessageBox.information(self, "内容为空", "请先输入要登记的审查内容")
             return
+        loaded = getattr(self, "_loaded", None)
+        loaded_version = loaded[1] if loaded and loaded[0] == tid else None
         try:
             if verdict == "comment":
-                self.win.council.add_review(tid, model, content, None, kind="comment")
+                self.win.council.add_review(tid, model, content, None,
+                                            version=loaded_version, kind="comment")
             else:
-                self.win.council.add_review(tid, model, content, verdict, kind="vote")
+                self.win.council.add_review(tid, model, content, verdict,
+                                            version=loaded_version, kind="vote")
         except CouncilError as e:
+            # 版本漂移时不能只弹错误：还要把页面刷到最新，否则用户会
+            # 反复在同一个过期页面上点保存。
             QMessageBox.warning(self, "写入被拒绝", str(e))
+            self.load()
             return
         # 提交成功：草稿槽位作废、编辑器清空，避免下次切回来看到已落库的旧文字
         cur = getattr(self, "_loaded", None)
@@ -818,8 +836,11 @@ class ApprovalPage(QWidget):
 
     def refresh(self):
         self.list.clear()
-        rows = [t for t in self.win.council.list_tasks()
-                if t["status"] in (S.PENDING_APPROVAL, S.REVIEW_PASSED, S.BLOCKED, S.SUBMITTED)]
+        # RC10-P0-3：原来取全量 200 条再在内存里过滤，草稿一多就把真正
+        # 待审批的那条挤出窗口，页面显示「暂无待办」而数据库里明明有。
+        # list_tasks 本身就支持 statuses 过滤，交给 SQL 做。
+        rows = self.win.council.list_tasks(
+            statuses={S.PENDING_APPROVAL, S.REVIEW_PASSED, S.BLOCKED, S.SUBMITTED})
         for t in rows:
             it = QListWidgetItem(f"{t['title']}\n{S.label(t['status'])} · v{t['current_version']}")
             it.setData(Qt.UserRole, t["id"])
@@ -1229,8 +1250,8 @@ class MainWindow(QMainWindow):
             page.refresh()
         if key == "council":
             page.refresh_tasks()
-        if key == "monitor":
-            page.refresh()
+        # 监控页不再二次刷新：page.refresh() 上面已经调过一次，
+        # 连续两次会把同样的查询和日志读两遍（RC10 去重）。
 
     def pause_services(self):
         """R8：恢复备份前先排空——停 API 线程与看门狗，别再放新请求进来。

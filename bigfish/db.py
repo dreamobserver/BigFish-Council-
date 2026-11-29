@@ -551,6 +551,18 @@ class Database:
             except sqlite3.ProgrammingError:
                 pass
 
+    @property
+    def is_open(self) -> bool:
+        """连接是否可用。恢复失败后可能出现「连接已 close 但对象还在」的
+        中间态，上层（/health、CLI）必须能看出来，不能一律当健康。"""
+        return not getattr(self, "_closed", False)
+
+    @property
+    def lease_held(self) -> bool:
+        """写者租约是否仍在本实例手里。恢复流程中途会主动放开，抢不回来
+        就意味着别的进程随时能把库换掉，必须报错而不是当成功。"""
+        return getattr(self._lease, "_fh", None) is not None
+
     def pause_lease(self) -> None:
         """临时放开写者租约（恢复流程抢排他锁前必须先放开自己那份 SH）。"""
         with self._lock:

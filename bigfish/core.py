@@ -488,11 +488,17 @@ class Council:
     # ------------------------------------------------------------------ 审查
     def add_review(self, tid: str, model: str, content: str, verdict: str | None = None,
                    version: int | None = None, source: str = "manual",
-                   kind: str = "comment", actor: str | None = None) -> dict:
+                   kind: str = "comment", actor: str | None = None,
+                   allow_stale: bool = False) -> dict:
         """kind=comment 只记录意见；kind=vote 才计票。
 
         actor 由调用方（服务端鉴权上下文）传入；省略时视为 human_owner 转述。
         若 actor 是审查角色，则 model 必须与该角色绑定的模型一致。
+
+        version：调用方看到的那个版本（GUI 传编辑器加载时的版本）。
+        非空且与任务当前版本不一致时默认拒绝——RC10-P0-1：页面停在 v1、
+        任务已被 update_prompt 推到 v2，旧页面若把票写进 v2，等于给一个
+        从没被审过的版本投票。allow_stale=True 仅供「补录历史审查」显式开启。
         """
         if model not in MODELS:
             raise CouncilError("model 只能是 gpt 或 gemini")
@@ -517,6 +523,13 @@ class Council:
                                       S.RETURNED, S.DRAFT):
                 raise CouncilError("当前状态不接受审查输入")
             v = version if version is not None else task["current_version"]
+            # RC10-P0-1：把「写票」和「版本判断」放进同一个事务里。
+            # 原来是事务外读版本、事务内按最新版本写票，中间隔着一次
+            # update_prompt 就会给未审版本投票。
+            if v != task["current_version"] and not allow_stale:
+                raise CouncilError(
+                    f"审查内容属于 v{v}，任务当前已是 v{task['current_version']}"
+                    "（期间被修改过）。请刷新页面后重新审阅当前版本再投票。")
             exists = c.execute(
                 "SELECT 1 FROM task_versions WHERE task_id=? AND version=?", (tid, v)).fetchone()
             if exists is None:
