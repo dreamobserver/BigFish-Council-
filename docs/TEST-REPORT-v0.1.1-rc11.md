@@ -15,8 +15,8 @@
 | `tools/selfcheck.py` | 16/16 |
 | `tools/gui_smoke.py` | 9/9 |
 | `pyflakes bigfish tools tests` | 零输出，`PF_RC=0` |
-| 平台 B（CI） | ⬜ 本 commit 推送后由 workflow 跑 |
-| 平台 B（本人 Windows 11） | ⬜ 待跑 |
+| 平台 B（CI `windows-latest`） | **392 项全绿**：py3.11 `Ran 392 tests in 205.635s`、py3.13 `193.232s`，均 `OK (skipped=1)`，五个 job 全 success（run `46438793890`，head `13cca05c`） |
+| 平台 B（本人 Windows 11 真机） | ⬜ 待跑（本轮未做） |
 
 唯一 skip 是 `tests/test_v011_rc11.py::TestProbe::test_live_probe_against_google` 之外的既有历史 skip；本轮新增的 `test_live_probe_against_google` 在有网时**真的连了 Google**（见 §3.7），无网才 skip 并写明原因。
 
@@ -144,7 +144,7 @@ authenticated = False（无令牌）
 
 | 项 | 平台 A（Linux） | 平台 B（Windows） |
 | --- | --- | --- |
-| 全量 392 项 | ✅ 191.830s | ⬜ 待跑 |
+| 全量 392 项 | ✅ 191.830s | ✅ CI 两档 205.635s / 193.232s（真机仍未跑） |
 | 网络调用 | urllib + 系统 CA | 同（`ssl.create_default_context()` 走 Windows 证书库） |
 | 文件权限 | `0600` 由 `secure_file()` 设置 | NTFS ACL，见 rc9 的 R2 结论 |
 | GUI | 需要 `LD_LIBRARY_PATH=/home/dsh/.local/libbfc` + `QT_QPA_PLATFORM=offscreen` | 自带 Qt 依赖 |
@@ -180,8 +180,8 @@ gui_smoke  → 通过 9 项，失败 0 项
 | --- | --- | --- |
 | 真实令牌下喂进一本真笔记本 | ⬜ | 本机没有任何 Google 令牌 |
 | Gemini 网页端读到资料后给出的评审意见 | ⬜ | 依赖上一条 |
-| 平台 B（CI）392 项 | ⬜ | 本 commit 推送后触发 |
-| 平台 B（本人 Windows 11 真机）392 项 | ⬜ | 待跑 |
+| 平台 B（CI）392 项 | ✅ | run `46438793890` 五个 job 全 success |
+| 平台 B（本人 Windows 11 真机）392 项 | ⬜ | 本轮未做，CI 只覆盖 runner 镜像 |
 
 **这三条都不是「大概没问题」，是明确的没做。** 谁要说 rc11 能端到端跑通 Gemini 评审，先让它把令牌放上去跑一遍。
 

@@ -61,7 +61,8 @@ python -m bigfish.cli notebook-status task-xxx          # 上次喂到哪一版
 - 平台 A（Debian 12 / Python 3.11.2）：**`Ran 392 tests in 191.830s` + `OK (skipped=1)`，退出码 0**（367 + 25）。
 - `pyflakes bigfish tools tests` 零输出；`selfcheck` 16/16；`gui_smoke` 9/9。
 - **三次破坏性反向验证**：拆掉脱敏 → `FAILED (failures=1)`；拆掉白名单 → `FAILED (errors=1)`；拆掉幂等 → `FAILED (failures=1)`；还原后 25 项全绿。
-- 平台 B（CI / 本人 Windows 11 真机）的 392 项 ⬜ 待跑。
+- 平台 B（CI）：run `46438793890`（head `13cca05c`）五个 job 全 success，`windows-latest` py3.11 `Ran 392 tests in 205.635s`、py3.13 `Ran 392 tests in 193.232s`，均 `OK (skipped=1)`，两个 job 随后 `selfcheck` 16/16、`gui_smoke` 9/9。
+- 平台 B（本人 Windows 11 真机）的 392 项 ⬜ 待跑。
 
 ### schema
 

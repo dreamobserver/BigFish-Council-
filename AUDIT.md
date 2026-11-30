@@ -365,6 +365,15 @@ run 46249672292（第二轮，head b72bc995，全部 5 个 job success）
 
 第一轮那一项是真产品缺陷：库已经关掉、失败的恢复却仍把写者租约抢回来，而 `close()` 因为 `_closed` 已为真直接 return、跳过释放。POSIX 上 `flock` 不检查文件是否可删，Windows 上锁文件被占着，`tempfile` 清理当场报 32。**这一条只有跑 Windows 才会被发现**，详见第 7 节 Q11 与 `docs/FIX-MATRIX-v0.1.1-rc10.md`。
 
+rc11 的 **392 项**同样由这条通道跑（run `46438793890`，head `13cca05c`，五个 job 全 success）：
+
+```
+  windows-latest / py3.11 -> Ran 392 tests in 205.635s / OK (skipped=1)
+  windows-latest / py3.13 -> Ran 392 tests in 193.232s / OK (skipped=1)
+  两个 job 都随后跑了 tools/selfcheck.py（通过 16 项，失败 0 项）
+  与 tools/gui_smoke.py（通过 9 项，失败 0 项）
+```
+
 ### 4.5 跨设备链路
 
 VPS → Windows 客户端（Tailscale Serve `--tcp`，仅 tailnet，无 Funnel）的 MCP 闭环，
@@ -393,14 +402,14 @@ A 那条任务后来因心跳超时被判 `BLOCKED`，这是 P1-5.1 的预期行
 | U2 | 开机自启 | 未注册；`tools/start-headless.ps1` 真机未跑通（`schtasks /TR` 嵌套引号报 `-2147467259`） | WMI 起的进程重启即消失 |
 | U3 | DSH MCP 连接导入 | **rc9 已完成**：`json-bigfish-council` 已导入（指向 `127.0.0.1:3098` 回环跳板），health `healthy`，闭环 C 用真实 DSH 工具调用跑通 | 可用 `mcp_connector_disconnect(key="json-bigfish-council")` 回滚；跳板 `tools/bfc-proxy.mjs` 自身不鉴权，安全性完全依赖「只绑回环」 |
 | U4 | rc3–rc8 跨机闭环 | **rc9 已重跑并通过**（见 4.5 节） | rc9 换了 MCP 传输层后链路仍可用，三条闭环全绿 |
-| U5 | 平台 B 的完整回归 | **rc8 期已由 CI 承担**：`windows-latest` 上 Python 3.11 与 3.13 各跑一遍 322 项，两遍都是 `OK (skipped=1)`（183.951s / 197.687s），见第 4.4 节。**rc9 的 346 项已由 CI 跑完**（run `46184937497`，Windows 两档 `190.663s` / `183.846s`，均 `OK (skipped=1)`）；此前 run `45812528363` 的 345 项也全绿。另有一份本机 Windows 11 真机 346 项全绿（176.258s）。**rc10 的 367 项也已由 CI 跑完**（run `46249672292`，Windows 两档 `180.301s` / `189.795s`，均 `OK (skipped=1)`）。**rc11 的 392 项尚未推 CI** | 覆盖的是 GitHub 托管 runner 的 Windows Server 镜像，不是用户那台装了 PySide6 6.12.0 的 Windows 11；GUI 冒烟在 runner 上通过，真窗口仍未人眼确认（U1） |
+| U5 | 平台 B 的完整回归 | **rc8 期已由 CI 承担**：`windows-latest` 上 Python 3.11 与 3.13 各跑一遍 322 项，两遍都是 `OK (skipped=1)`（183.951s / 197.687s），见第 4.4 节。**rc9 的 346 项已由 CI 跑完**（run `46184937497`，Windows 两档 `190.663s` / `183.846s`，均 `OK (skipped=1)`）；此前 run `45812528363` 的 345 项也全绿。另有一份本机 Windows 11 真机 346 项全绿（176.258s）。**rc10 的 367 项也已由 CI 跑完**（run `46249672292`，Windows 两档 `180.301s` / `189.795s`，均 `OK (skipped=1)`）。**rc11 的 392 项也已由 CI 跑完**（run `46438793890`，Windows 两档 `205.635s` / `193.232s`，均 `OK (skipped=1)`，五个 job 全 success） | 覆盖的是 GitHub 托管 runner 的 Windows Server 镜像，不是用户那台装了 PySide6 6.12.0 的 Windows 11；GUI 冒烟在 runner 上通过，真窗口仍未人眼确认（U1） |
 | U6 | 平台 B 静态检查 | **已补齐**：`pyflakes bigfish tools tests` 零输出（退出码 0，pyflakes 4.1.0）、`compileall -q` 退出码 0 | Windows 侧的名字类检查与平台 A 同口径 |
 | U7 | 类型检查（mypy / pyright） | 未接 | 只有 `compileall` 与 `pyflakes` 两道 |
 | U8 | 长时运行（soak） | 未做 24h 连续跑 | 长期泄漏、票过期满 6 小时后行为未验 |
 | U9 | 恢复期维护模式的跨进程行为 | 单进程内已测（`MaintenanceError` / 503 / `/health`）；跨进程 rc6 起有 `WriterLease` 租约（POSIX 6 项单测已过），CLI 端口探测仍在 | 端口探测与真正替换之间的 TOCTOU 窗口被租约收窄了，但 `--force` 仍跳过端口探测，见第 6 节 X1、U11 |
 | U10 | `ReceiptLog` 的对账闭环 | 客户端侧 24 项已测（含跨进程读）；`reconcile()` 只输出「已开工未完成」的 `dispatch_id` 清单 | 清单如何回传、由谁裁决，仍是人工动作，未做自动化对账 |
 | U11 | Windows `msvcrt` 恢复锁分支 | **已真机验证，并修出缺陷**：首次跑就撞上 `LeaseError: … [Errno 13] Permission denied`——`msvcrt.locking(LK_NBLCK)` 的字节区间锁**按文件句柄**记，租约文件按 pid 命名，同进程第二个 `Database` 用第二个句柄锁同一区间必失败，被误判成「有别人在用」。修法：模块级 `_win_leases`（路径 -> [句柄, 引用计数]），同进程复用句柄、计数归零才解锁 | **仍未验**：「两个真正独立的进程开着库时恢复该被拒」这一条在 Windows 上仍无实测（测试里的「另一个进程」是同进程再开一个 `Database`，对 `msvcrt` 按 pid 分文件的逻辑不等价）；见第 6 节 R3、X3 |
-| U12 | 平台 B 复跑新增用例 | **rc8 已做**（322 项两版本都跑完，含 rc7 的 28 项与 rc8 的 27 项）；**rc9 已做（真机）**——新增的 24 项（`test_v011_rc9.py` 15 + `test_v011_rc9_socket.py` 9）在本人 Windows 11 / Py 3.13.11 上随 346 项一起跑过，`Ran 346 tests in 176.258s / OK (skipped=1)`。socket 那 9 项起的是真 uvicorn 进程，Windows 上要盯端口释放与子进程编码。**rc10 的 21 项（其中 1 项用真 `MainWindow`、3 项用真 GUI 审批页）已随 CI 两档 367 项跑完并全绿**（含 GUI 那 4 项，runner 上 `QT_QPA_PLATFORM=offscreen`）；本人真机仍未复跑。**rc11 的 25 项（含 1 项真连 Google MCP 的联网测试、3 项用真 MainWindow / QDialog）尚未在平台 B 跑过** | rc9 的协议层修复在 Windows 上是否同样成立，目前无证据 |
+| U12 | 平台 B 复跑新增用例 | **rc8 已做**（322 项两版本都跑完，含 rc7 的 28 项与 rc8 的 27 项）；**rc9 已做（真机）**——新增的 24 项（`test_v011_rc9.py` 15 + `test_v011_rc9_socket.py` 9）在本人 Windows 11 / Py 3.13.11 上随 346 项一起跑过，`Ran 346 tests in 176.258s / OK (skipped=1)`。socket 那 9 项起的是真 uvicorn 进程，Windows 上要盯端口释放与子进程编码。**rc10 的 21 项（其中 1 项用真 `MainWindow`、3 项用真 GUI 审批页）已随 CI 两档 367 项跑完并全绿**（含 GUI 那 4 项，runner 上 `QT_QPA_PLATFORM=offscreen`）；本人真机仍未复跑。**rc11 的 25 项（含 1 项真连 Google MCP 的联网测试、3 项用真 MainWindow / QDialog）已随 CI 两档 392 项跑完并全绿**（run `46438793890`，py3.11 `205.635s` / py3.13 `193.232s`）；本人真机仍未复跑 rc11 | rc9 的协议层修复在 Windows 上是否同样成立，目前无证据 |
 
 ---
 

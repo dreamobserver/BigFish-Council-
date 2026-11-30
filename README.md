@@ -19,7 +19,7 @@ Windows 本地控制中心 + Tailscale 私网 + VPS DSH 执行器。
 >
 > **测试从 367 项涨到 392 项**，v0.1.0 的 21 项原样在位，无删除、无跳过、无放宽断言。三次破坏性反向验证（拆脱敏 / 拆白名单 / 拆幂等）各自都能让测试变红。
 > 平台 A（Debian 12 / Python 3.11.2）**392 项全绿**：`Ran 392 tests in 191.830s` + `OK (skipped=1)`，退出码 0。
-> 平台 B（GitHub Actions `windows-latest`）与本人 Windows 11 真机的 392 项 ⬜ 待跑。
+> 平台 B 的 CI 已跑完：`windows-latest` × Python 3.11 / 3.13 各一遍 **392 项全绿**（`Ran 392 tests in 205.635s` / `193.232s`，均 `OK (skipped=1)`，五个 job 全 success，run `46438793890`），两个 job 随后 `selfcheck` 16/16、`gui_smoke` 9/9。本人 Windows 11 真机的 rc11 复跑 ⬜ 待跑。
 >
 > **rc11 仍是发布候选，不是生产版。** 还欠：真实 Google 令牌下的端到端、GUI 真窗口验收、exe 打包、rc10/rc11 上的跨设备 MCP 闭环、公司机（Py 3.14.6）复跑。详见 [AUDIT.md](AUDIT.md) §5 与 [docs/DELIVERY-v0.1.1-rc11.md](docs/DELIVERY-v0.1.1-rc11.md) §6。
 
