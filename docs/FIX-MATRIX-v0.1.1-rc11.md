@@ -57,7 +57,7 @@
 | --- | --- |
 | 真实 Google OAuth 令牌下喂进一本真笔记本 | ⬜ 缺凭据，未跑 |
 | 平台 B（Windows CI）跑 392 项 | ✅ 已跑（run `46438793890`，py3.11 205.635s / py3.13 193.232s，均 `OK (skipped=1)`） |
-| 平台 B（本人 Windows 11 真机）跑 392 项 | ⬜ 未跑 |
+| 平台 B（本人 Windows 11 真机）跑 392 项 | ✅ 已跑（`Ran 392 tests in 213.753s` + `OK (skipped=1)`，Py 3.13.11，同机 selfcheck 16/16、gui_smoke 9/9） |
 | Gemini 网页端实际读到资料并给出评审意见 | ⬜ 依赖上面第一条 |
 
 ## 六、与上一版（rc10）的对照

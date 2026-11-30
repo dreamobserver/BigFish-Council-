@@ -165,7 +165,7 @@ GUI 路径：任务页选中任务 → 点「喂给 Gemini」→ 输入 `noteboo
 | 真实令牌下的端到端喂料 | ⬜ **没做**。本机 `/data/.credentials.yaml` 与进程环境里没有任何 Google 令牌 |
 | Gemini 网页端读到资料后给出的评审意见 | ⬜ 依赖上一条 |
 | 平台 B（CI windows-latest）392 项 | ✅ 已跑：run `46438793890` 五个 job 全 success，py3.11 `Ran 392 tests in 205.635s`、py3.13 `193.232s`，均 `OK (skipped=1)`，随后 selfcheck 16/16、gui_smoke 9/9 |
-| 平台 B（本人 Windows 11 真机）392 项 | ⬜ 未跑 |
+| 平台 B（本人 Windows 11 真机）392 项 | ✅ 已跑：`Ran 392 tests in 213.753s` + `OK (skipped=1)`，退出码 0（Windows 11 `10.0.26200` / Py 3.13.11 / SQLite 3.51.0），同机 `selfcheck` 16/16、`gui_smoke` 9/9 |
 | 从 Gemini 回读评审意见自动落库 | ⬜ **刻意不做**：官方接口没有生成工具，回读靠人；自动落库等于让外部文本变成票 |
 
 ## 7. 一句话总结
