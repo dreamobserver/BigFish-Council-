@@ -4,6 +4,77 @@
 
 ---
 
+# CHANGELOG
+
+本文件只记「对使用者有意义」的变更。每条都能在 `docs/` 里找到证据。
+
+---
+
+## v0.1.1-rc11 — 2026-11-30　Gemini Notebook 单向喂料
+
+**主题：让哈基米看到完整上下文，但票仍然只能由人投。**
+
+rc1–rc10 的数据流全是向内的（人 → 议事厅 → 执行器）。rc11 第一次有了主动**向外**发送的能力，所以本轮的重点不是「怎么发」，而是「发什么、发到哪里、发完会不会反过来影响决策」。
+
+### 先说清楚边界
+
+Google 在 2026 年开放的 Gemini Notebook MCP（`notebook.googleapis.com/mcp`）提供 7 个工具：`create_notebook` / `get_notebook` / `list_notebooks` / `update_notebook` / `create_source` / `get_source` / `list_sources`。
+
+**没有**任何「让模型生成回答」的工具。所以官方接口这层做不出自动评审，rc11 也不假装做到。能做的是把任务快照推成一份资料，让用户在 Gemini 网页端直接读到，再把意见人肉搬回来。
+
+### 新增 `bigfish/notebook_bridge.py`（532 行）
+
+- **工具白名单是硬编码常量**：`WRITE_TOOLS = {create_notebook, create_source}`，`READ_TOOLS` 四个只用于自检。`update_notebook` 与所有 `delete_*` 刻意不存在——这个桥的职责是「加一份资料」，改与删不属于它。`call()` 先查白名单再发请求，越界调用连一次网络都不产生。
+- **脱敏复用同一套正则**：`scrub_counted()` 直接 `from .security import _PATTERNS`，不另立一套。两套正则一定会漂移，漂移之后就是「本地洗掉了、发出去的没洗掉」。快照里诚实标注「命中 N 处已替换」。
+- **快照字段白名单**：只取 `tasks` / `task_versions` / `reviews` / `approvals` 的展示列，`tickets`、`executors.token_hash`、幂等响应、`approvals.evidence` 一概不读。
+- **超长拒绝而不是截断**：被截断的上下文会让 Gemini 基于残缺证据下结论，比不喂更糟。
+- **幂等**：以 `(version, text sha256)` 为指纹存 `meta`，同版本同笔记本直接 `{fed: false}` 且不联网。
+- **凭据只从 `BFC_NOTEBOOK_TOKEN` / `BFC_NOTEBOOK_TOKEN_FILE` 读**，没有 `--token` 参数（命令行会进 shell 历史与 `ps`）。
+
+### CLI（21 → 24 个子命令）
+
+```bash
+python -m bigfish.cli notebook-probe                    # 匿名探测：服务器/协议/工具集/可用性
+python -m bigfish.cli notebook-feed task-xxx \
+       --notebook notebooks/abc123 --dry-run            # 只看快照，不联网
+python -m bigfish.cli notebook-status task-xxx          # 上次喂到哪一版
+```
+
+`--dry-run` 输出实测：`字符数 509（上限 200000）`、`指纹 e0952e42…`、`脱敏 0 处`、`should_feed true`。
+
+### GUI
+
+任务页新增「喂给 Gemini」按钮 → 输入笔记本名 → 确认对话框显示字符数/指纹/脱敏命中数/正文预览 → 发送。**探测与上传全在后台线程**，UI 线程零网络（一次 15 秒的 TLS 握手会让窗口假死）。
+
+### 实测的 Google MCP 事实（不是转述）
+
+| 项 | 结果 |
+| --- | --- |
+| `initialize` 不带 `protocolVersion` | `-32602 Missing protocol version for Initialize` |
+| `initialize` 带 `2025-03-26` 或 `2025-06-18` | 均接受并原样回显；`serverInfo = StatelessServer / ESF` |
+| `tools/list` 无凭据 | **HTTP 200**，返回 7 个工具 |
+| `tools/call` 无凭据 | **HTTP 401** + `isError: true` |
+| `GET /v1beta1/notebooks` | 404（不存在 v1beta1） |
+
+### 验证
+
+- 平台 A（Debian 12 / Python 3.11.2）：**`Ran 392 tests in 191.830s` + `OK (skipped=1)`，退出码 0**（367 + 25）。
+- `pyflakes bigfish tools tests` 零输出；`selfcheck` 16/16；`gui_smoke` 9/9。
+- **三次破坏性反向验证**：拆掉脱敏 → `FAILED (failures=1)`；拆掉白名单 → `FAILED (errors=1)`；拆掉幂等 → `FAILED (failures=1)`；还原后 25 项全绿。
+- 平台 B（CI / 本人 Windows 11 真机）的 392 项 ⬜ 待跑。
+
+### schema
+
+**未变，仍为 4。** 「喂到哪一版」存在已有的 `meta` 表里（key = `notebook_feed:<task_id>`），没有 DDL，降级到 rc10 时 rc10 只是不认识这个 key，不会报错。
+
+### 仍未做（明确缺口）
+
+- **真实令牌下的端到端喂料没跑过**：本机 `/data/.credentials.yaml` 与进程环境里没有任何 Google 令牌。
+- Gemini 网页端实际读到资料并给出评审意见：依赖上一条。
+- 从 Gemini 回读评审意见自动落库：**刻意不做**——官方没有生成工具，回读靠人；自动落库等于让外部文本变成票。
+- GUI 真窗口验收、exe 打包、rc10/rc11 上的跨设备 MCP 闭环、公司机（Py 3.14.6）复跑。
+
+---
 ## v0.1.1-rc10 — 2026-11-29　GPT 审计三条 + 两处去重
 
 **主题：三个「看起来能用、实际上已经在骗人」的现场。**

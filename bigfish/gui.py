@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
     QPushButton, QPlainTextEdit, QProgressBar, QSplitter, QStackedWidget,
-    QSystemTrayIcon, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
+    QInputDialog, QSystemTrayIcon, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from . import APP_NAME_CN, __version__, state as S
@@ -24,6 +24,7 @@ from .backup import export_bundle, inspect_bundle
 from .config import DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Settings
 from .core import Council, CouncilError
 from .runtime import open_council
+from . import notebook_bridge as NB
 
 DARK_QSS = """
 QWidget { background: #16181d; color: #e6e8ee; font-family: "Microsoft YaHei UI","Segoe UI"; font-size: 13px; }
@@ -334,7 +335,10 @@ class TaskPage(QWidget):
         self.btn_prompt.clicked.connect(lambda: self.act("edit"))
         self.btn_version = QPushButton("版本差异")
         self.btn_version.clicked.connect(lambda: self.act("diff"))
-        for b in (self.btn_review, self.btn_prompt, self.btn_version):
+        self.btn_feed = QPushButton("喂给 Gemini")
+        self.btn_feed.setToolTip("把任务快照推到 Gemini Notebook（单向，不投票）")
+        self.btn_feed.clicked.connect(self.feed_notebook)
+        for b in (self.btn_review, self.btn_prompt, self.btn_version, self.btn_feed):
             row.addWidget(b)
         rl.addLayout(row)
         body.addWidget(right, 1)
@@ -377,6 +381,28 @@ class TaskPage(QWidget):
         if dlg.exec() == QDialog.Accepted:
             self.refresh()
             self.win.pages["overview"].refresh()
+
+    def feed_notebook(self):
+        """把当前任务喂进 Gemini Notebook（单向）。没配好就当场说清楚，不静默失败。
+
+        这里刻意**不发任何网络请求**：探测、上传全部发生在确认框里，而且上传
+        跑在后台线程。UI 线程上一次十几秒的 TLS 握手就够让窗口假死了。
+        """
+        if not self.current:
+            return
+        nb, ok = QInputDialog.getText(
+            self, "目标笔记本",
+            "粘 Gemini Notebook 的笔记本名（形如 notebooks/abc123）：")
+        if not ok or not nb.strip():
+            return
+        try:
+            d = NotebookFeedDialog(self, self.win.council, self.current, nb.strip())
+        except NB.BridgeError as exc:
+            QMessageBox.warning(self, "无法准备快照", str(exc))
+            return
+        d.exec()
+        if d.sent:
+            self.on_pick(self.list.currentItem(), None)
 
     def act(self, kind: str):
         if not self.current:
@@ -449,6 +475,105 @@ class TaskDialog(QDialog):
             QMessageBox.warning(self, "创建失败", str(e))
             return
         self.accept()
+
+
+class NotebookFeedDialog(QDialog):
+    """把任务快照喂给 Gemini Notebook 的确认框。
+
+    为什么非要一个确认框，而不是「点一下就发」：这一步会把任务正文、审查意见
+    整段送到 Google 的服务器上。哪怕代码里已经脱敏过、已经白名单出字段，
+    「哪条任务可以外发」最终仍然是人的判断，不该由界面替他决定。
+
+    所以这里先算快照（不联网），把字数、指纹、脱敏命中数、正文前 3000 字符
+    原样摆出来，人看过再点发送。
+    """
+
+    def __init__(self, parent, council, task_id, notebook):
+        super().__init__(parent)
+        self.council = council
+        self.task_id = task_id
+        self.notebook = notebook
+        self.sent = None
+        self.setWindowTitle("喂给 Gemini Notebook")
+        self.resize(860, 640)
+        lay = QVBoxLayout(self)
+
+        self.plan = NB.plan_feed(council, task_id, notebook)
+        info = QLabel(
+            "任务 %s · v%s · %d 字符 · 指纹 %s · 脱敏命中 %d 处"
+            % (task_id, self.plan["version"], self.plan["chars"],
+               self.plan["sha256"][:12], self.plan["scrubbed"]))
+        info.setObjectName("Dim")
+        lay.addWidget(info)
+
+        w = QLabel(
+            "目标笔记本：" + notebook + chr(10) +
+            "这一步会把下面这份快照作为一份资料上传到 Google（单向，只新增不修改）。" + chr(10) +
+            "它不构成投票：Gemini 的评审意见仍需你自己贴回议事厅才会计入票数。")
+        w.setWordWrap(True)
+        lay.addWidget(w)
+
+        if not self.plan["should_feed"]:
+            same = QLabel("同版本已经喂过、内容指纹一致，发送会直接跳过（不会重复上传）。")
+            same.setObjectName("Dim")
+            lay.addWidget(same)
+
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        text = self.plan["text"]
+        if len(text) > 3000:
+            text = text[:3000] + chr(10) + "…（预览截断，实际上传全文 %d 字符）" % self.plan["chars"]
+        self.preview.setPlainText(text)
+        lay.addWidget(self.preview, 1)
+
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.btn_send = QPushButton("发送")
+        self.btn_send.setObjectName("Primary")
+        self.btn_send.clicked.connect(self._send)
+        row.addWidget(QPushButton("取消", clicked=self.reject))
+        row.addWidget(self.btn_send)
+        lay.addLayout(row)
+
+    def _send(self):
+        self.btn_send.setEnabled(False)
+        self.status.setText("正在检查接口…")
+        # 联网全部放后台线程：走代理时一次探测 + 一次上传可能二十秒，
+        # 卡在 UI 线程里整个窗口会假死（rc11 明确不许这么写）。
+        def work():
+            try:
+                info = NB.probe_remote(timeout=15.0)
+                if not info["usable"]:
+                    self.status.setText(
+                        "远端缺少建资料所需工具：" + ", ".join(info["missing_write_tools"]) +
+                        "。接口变了就该停下来看，不能猜着发。")
+                    self.btn_send.setEnabled(True)
+                    return
+                self.status.setText("正在上传…")
+                out = NB.feed_task(self.council, self.task_id, self.notebook)
+            except NB.BridgeError as exc:
+                self.status.setText("失败：" + str(exc))
+                self.btn_send.setEnabled(True)
+                return
+            except Exception as exc:
+                self.status.setText("失败：" + exc.__class__.__name__)
+                self.btn_send.setEnabled(True)
+                return
+            self.sent = out
+            if out.get("fed"):
+                name = (out.get("source") or {}).get("name") or "（服务端未回名字）"
+                self.status.setText(
+                    "已上传：v%s · %d 字符 · 资料 %s"
+                    % (out.get("version"), out.get("chars") or 0, name))
+            else:
+                self.status.setText("跳过：" + str(out.get("reason")))
+            self.btn_send.setEnabled(True)
+
+        threading.Thread(target=work, daemon=True).start()
 
 
 class PromptDialog(QDialog):
