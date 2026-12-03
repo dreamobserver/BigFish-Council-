@@ -50,7 +50,7 @@
 ### 仍未做
 
 - **真实 Google 令牌下的端到端投递**：本机无 Google 凭据，一次都没真发过。所有「发得出去」的判断来自假 transport。
-- 平台 B（CI 与 Windows 真机）415 项、GUI 真窗口人工验收、exe 打包。
+- 平台 B 的 Windows 真机 415 项、GUI 真窗口人工验收、exe 打包。（CI 两档已跑通：run `47152213015`，py3.11 `Ran 415 tests in 206.063s`、py3.13 `197.241s`，均 `OK (skipped=1)`，五个 job 全 success）
 
 # CHANGELOG
 
