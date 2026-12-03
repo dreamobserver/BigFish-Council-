@@ -139,7 +139,7 @@
 
 | 项 | 平台 A（Linux） | 平台 B（Windows） |
 | --- | --- | --- |
-| 415 项全量 | ✅ 162.904s | ✅ CI 两档全绿：py3.11 `Ran 415 tests in 206.063s`、py3.13 `197.241s`，均 `OK (skipped=1)`（run `47152213015`，五个 job 全 success）；两档随后 selfcheck 16/16、gui_smoke 9/9。真机尚未复跑 |
+| 415 项全量 | ✅ 162.904s | ✅ CI 两档全绿：py3.11 `Ran 415 tests in 206.063s`、py3.13 `197.241s`，均 `OK (skipped=1)`（run `47152213015`，五个 job 全 success）；两档随后 selfcheck 16/16、gui_smoke 9/9。真机也已复跑：本人 Windows 11 `10.0.26200` / Python 3.13.11 / SQLite 3.51.0 → `Ran 415 tests in 190.257s` + `OK (skipped=1)`，退出码 0；同机 selfcheck 16/16、gui_smoke 9/9 |
 | Qt 离屏 | 需要 `LD_LIBRARY_PATH=/home/dsh/.local/libbfc` + `QT_QPA_PLATFORM=offscreen` | `QT_QPA_PLATFORM=offscreen` 即可 |
 | 中转代理 | 无 | 家里机开着系统代理 127.0.0.1:7890，socket 测试靠 `trust_env=False` 隔离（rc9 已修） |
 

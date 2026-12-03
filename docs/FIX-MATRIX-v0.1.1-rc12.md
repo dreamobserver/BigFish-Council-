@@ -153,7 +153,7 @@ if self.quota_project:
 | 项 | 为什么没做 | 怎么才算做完 |
 | --- | --- | --- |
 | **真实 Google 令牌下的端到端投递** | 本机 `/data/.credentials.yaml` 与进程环境里都没有任何 Google 令牌 | 配 `BFC_NOTEBOOK_TOKEN` + `BFC_NOTEBOOK_QUOTA_PROJECT` 后，对一本真笔记本发一次，再用 `notebook-status --refresh` 看到 `readable` |
-| 平台 B（Windows 真机）415 项 | 本轮尚未跑 | 家里机 SSH 部署后跑全量 + selfcheck + gui_smoke |
+| 平台 B（Windows 真机）415 项 | **已做**：本人 Windows 11（Py 3.13.11 / SQLite 3.51.0）`Ran 415 tests in 190.257s` + `OK (skipped=1)`，退出码 0；同机 selfcheck 16/16、gui_smoke 9/9 | — |
 | 平台 B（CI）415 项 | **已做**：run `47152213015`（head `9f95c23`）五个 job 全 success，`windows-latest` py3.11 `Ran 415 tests in 206.063s`、py3.13 `197.241s`，均 `OK (skipped=1)`；两档随后 selfcheck 16/16、gui_smoke 9/9 | — |
 | GUI 真窗口人工验收 | 只有离屏冒烟 9/9 | 人眼看着点一遍「喂给 Gemini」 |
 

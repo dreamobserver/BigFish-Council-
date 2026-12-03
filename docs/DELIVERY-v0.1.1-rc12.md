@@ -145,7 +145,7 @@ $env:BFC_NOTEBOOK_TOKEN = gcloud auth application-default print-access-token
 | --- | --- |
 | 配 Google 令牌并做**首次真实投递** | 本机没有 Google 凭据。这一步会把任务正文送到 Google，得你点头 |
 | GUI 真窗口点一遍 | 离屏冒烟只证明控件存在、能建能切，没证明「人看着舒服」 |
-| 家里 Windows 真机跑 415 项 | 本轮还没跑 |
+| 家里 Windows 真机跑 415 项 | **已做**（`Ran 415 tests in 190.257s` + `OK (skipped=1)`，selfcheck 16/16、gui_smoke 9/9） |
 | 推送 GitHub 让 CI 双平台跑 | **已做**（run `47152213015`，五个 job 全 success） |
 
 ---
@@ -155,7 +155,7 @@ $env:BFC_NOTEBOOK_TOKEN = gcloud auth application-default print-access-token
 | 项 | 状态 |
 | --- | --- |
 | 真实 Google 令牌下的端到端投递 | **未做**。没有令牌，一次都没真发过 |
-| 平台 B（Windows 真机）415 项 | **未跑** |
+| 平台 B（Windows 真机）415 项 | **已跑通**：`Ran 415 tests in 190.257s` + `OK (skipped=1)` |
 | 平台 B（CI）415 项 | **已跑通**：py3.11 `Ran 415 tests in 206.063s`、py3.13 `197.241s`，均 `OK (skipped=1)` |
 | GUI 真窗口人工验收 | **未做**（离屏 9/9） |
 | 把 Gemini 的回答自动拉回来 | **没做，也不打算在近期做**。那会新增一条入站路径，得单独设计 |
