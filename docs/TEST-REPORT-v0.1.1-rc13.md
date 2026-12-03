@@ -105,14 +105,25 @@ CLI 那条用例把 `NB.McpTransport` 换成了工厂函数再调 `CLI.main`，�
 
 ## 6. 平台 B（Windows）
 
-本文件首次写下时尚未复跑。约定的做法是：把源码包解到 `D:\BigFishCouncil\rc13home`，复用 rc9 的 venv（Python 3.13.11），
-`chcp 65001` + `powershell -File` 跑同一套命令，结果回填到本节。真机结果出来之前，这一节保持「未跑」，不写推测数字。
+本节在 2026-12-03 复跑完成，两条独立证据都全绿。
+
+| 证据 | 环境 | 结果 |
+| --- | --- | --- |
+| 真机 | 本人 Windows 11 `10.0.26200` / Python 3.13.11 / SQLite 3.51.0 | `Ran 430 tests in 193.342s` + `OK (skipped=1)`，退出码 0；同机 `selfcheck` 16/16、`gui_smoke` 9/9 |
+| CI | GitHub Actions `windows-latest` / Python 3.11 | `Ran 430 tests in 198.791s` + `OK (skipped=1)` |
+| CI | GitHub Actions `windows-latest` / Python 3.13 | `Ran 430 tests in 213.216s` + `OK (skipped=1)` |
+
+CI run `47168278882`（head `5ff6e13`）五个 job 全 success：边界自检 / ubuntu py3.11 / ubuntu py3.13 / windows py3.11 / windows py3.13；两个 Windows job 随后 `selfcheck` 16/16、`gui_smoke` 9/9。
+
+真机跑法：源码包解到 `D:\BigFishCouncil\rc13home`（159 文件，`__version__ = "0.1.1-rc13"`），复用 rc9 的 venv（Python 3.13.11），`chcp 65001` + `powershell -NoProfile -ExecutionPolicy Bypass -File` 跑同一套命令。唯一跳过项与平台 A 相同（没有 Google 令牌的那条联网探测）。
+
+平台差异没有新增：Windows 上 `chmod` 无效（靠 icacls）、`subprocess.terminate()` 退出码是 1 而非 -15、`time.time()` 约 15.6ms 粒度——三条都是 rc8/rc10 已经踩过并写进测试的。
 
 ## 7. 未验证清单
 
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
-| 平台 B 真机 430 项 | 未跑 | 见第 6 节 |
-| CI 双平台 | 未跑 | 本次改动 push 后由 GitHub Actions 跑 |
+| 平台 B 真机 430 项 | 已跑 | `Ran 430 tests in 193.342s` + `OK (skipped=1)`，见第 6 节 |
+| CI 双平台 | 已跑 | run `47168278882` 五个 job 全 success，Windows 两档 430 全绿（198.791s / 213.216s） |
 | 真实 Google 令牌的端到端投递 | 未做 | 需要 OAuth 令牌；验收三条见 DELIVERY 第 4 节 |
 | GUI 真窗口人工验收 | 未做 | 离屏用例只证明逻辑对，不证明好看 |

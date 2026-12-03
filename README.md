@@ -21,7 +21,7 @@ Windows 本地控制中心 + Tailscale 私网 + VPS DSH 执行器。
 >
 > **端到端仍然没跑通，这是连续第二轮的最大缺口**：本机没有任何 Google 令牌，一次真实投递都没做过。所有「发得出去」的判断都来自假 transport。详见 [docs/SECURITY-REVIEW-v0.1.1-rc13.md](docs/SECURITY-REVIEW-v0.1.1-rc13.md) §5。
 >
-> **rc13 仍是发布候选，不是生产版。** 平台 B（Windows 真机）与 CI 本轮尚未复跑。还欠：真实 Google 令牌下的端到端、GUI 真窗口验收、exe 打包。详见 [docs/DELIVERY-v0.1.1-rc13.md](docs/DELIVERY-v0.1.1-rc13.md) §3。
+> **rc13 仍是发布候选，不是生产版。** 平台 B 已补齐：家里 Windows 11 真机 `Ran 430 tests in 193.342s` + `OK (skipped=1)`（同机 selfcheck 16/16、gui_smoke 9/9），CI run `47168278882` 五个 job 全 success（Windows py3.11 `198.791s`、py3.13 `213.216s`）。还欠：真实 Google 令牌下的端到端、GUI 真窗口验收、exe 打包。详见 [docs/DELIVERY-v0.1.1-rc13.md](docs/DELIVERY-v0.1.1-rc13.md) §3。
 
 ---
 
@@ -383,7 +383,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 
 平台 A（Debian 12 / Python 3.11.2 / SQLite 3.40.1）**rc13 的 430 项全绿**（实测 `Ran 430 tests in 172.860s` + `OK (skipped=1)`，退出码 0）。
 平台 B 由 GitHub Actions 的 `windows-latest` × Python 3.11 / 3.13 承担，每次推送都重跑；rc8 期第一次推 CI 就在 Windows 上暴露了两个真缺陷（cp1252 编码崩溃、时钟粒度误判），修完五个 job 全绿——这条通道是有效的。 rc10 期又是同一台机器抓出第三个：恢复失败后仍占着写者租约（RC10-FIX-1），修完第二轮 `Ran 367 tests in 180.301s` / `189.795s` 双双全绿。
-平台 B/C（Windows）**rc13 的 430 项本轮尚未复跑**（代码已改完、Linux 全绿；真机与 CI 的结论留到复跑后回填）。
+平台 B/C（Windows）**rc13 的 430 项已复跑**：家里 Windows 11 真机（Py 3.13.11）`Ran 430 tests in 193.342s` + `OK (skipped=1)`，同机 selfcheck 16/16、gui_smoke 9/9；CI run `47168278882` 五个 job 全 success，windows-latest py3.11 `198.791s`、py3.13 `213.216s`，均 `OK (skipped=1)`。
 
 平台 C（公司机 Windows 11 / Python 3.14.6）rc8 之后未复跑，机器 Tailscale 离线。**rc12 的 415 项 CI 两档已全绿**（run `47152213015`，py3.11 `Ran 415 tests in 206.063s`、py3.13 `197.241s`，五个 job 全 success）；**家里 Windows 11 真机也已复跑**（Py 3.13.11，`Ran 415 tests in 190.257s` + `OK (skipped=1)`，selfcheck 16/16、gui_smoke 9/9）。
 结果见 [AUDIT.md](AUDIT.md) §4 与 [CHANGELOG.md](CHANGELOG.md)。

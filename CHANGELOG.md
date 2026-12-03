@@ -28,12 +28,12 @@
 - 平台 A（Debian 12 / Python 3.11.2）：`Ran 430 tests in 172.860s` + `OK (skipped=1)`，退出码 0。测试 415 → 430（新增 15），rc12 的用例一条未删、未放宽。
 - `pyflakes bigfish/ tools/ tests/` 零输出；`py_compile` 三个改动文件通过。
 - 新增 `tests/test_v011_rc13.py` 15 例，三组各带一条反面对照（网络中断仍需 `--force`、同稿仍只发一次、跳过仍退出 0）。
-- 平台 B（Windows 真机）与 CI 本轮尚未复跑。
+- 平台 B 已补齐：真机（Windows 11 / Py 3.13.11）`Ran 430 tests in 193.342s` + `OK (skipped=1)`，同机 selfcheck 16/16、gui_smoke 9/9；CI run `47168278882` 五 job 全 success，Windows py3.11 `198.791s`、py3.13 `213.216s`，均 `OK (skipped=1)`。
 
 ### 仍未做
 
 - **真实 Google 令牌下的端到端投递**（连续第二轮缺口）。验收三条：远端变成可读 / 正文与预览一致 / 再发同稿不会多一份。
-- 平台 B 真机与 CI 双平台复跑；GUI 真窗口人工验收；exe 打包。
+- GUI 真窗口人工验收；exe 打包。（平台 B 真机与 CI 双平台已在本轮补齐，见上）
 
 ## v0.1.1-rc12 — 2026-12-03　rc11 外发通道第二轮硬化（GPT 审计五条）
 
