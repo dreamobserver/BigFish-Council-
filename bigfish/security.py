@@ -29,13 +29,38 @@ from typing import Any
 TOKEN_PREFIX = "bfc_"
 KEY_BYTES = 32
 
-# 所有对外发布的令牌前缀（执行器 / 审查 / 管理员 / 执行票）
-SECRET_PREFIXES = ("bfc_tk_", "bfc_ex_", "bfc_rv_", "bfc_ad_")
+# 所有对外发布的令牌前缀。**签发与脱敏共用这一张表**（rc10 审计第 2 条）。
+# 在这之前 core.py 里另抄了一份 {"executor": "bfc_ex_", ..., "mobile": "bfc_mb_"}
+# 的字典，而这里的正则只列了四类 —— 单独出现在正文里的 bfc_mb_ 令牌能原样外发。
+# 现在 core.py 只从本表取前缀，正则也从本表生成，两边不可能再漂。
+ROLE_TOKEN_PREFIXES = {
+    "executor": "bfc_ex_",
+    "reviewer": "bfc_rv_",
+    "admin": "bfc_ad_",
+    "mobile": "bfc_mb_",
+}
+TICKET_PREFIX = "bfc_tk_"
+# 顺序固定（票据在前，其余排序），供测试与文档引用。
+SECRET_PREFIXES = (TICKET_PREFIX,) + tuple(sorted(set(ROLE_TOKEN_PREFIXES.values())))
+
+
+def token_prefix_for_role(role: str) -> str:
+    """按角色取签发前缀。未知角色不猜，直接拒绝。"""
+    try:
+        return ROLE_TOKEN_PREFIXES[role]
+    except KeyError:
+        raise ValueError("未知角色 %r，不能签发令牌" % (role,)) from None
+
+
+# 正则里的「自家令牌」分支由上面的表生成，不手写第二遍。
+# kind 名统一叫 bfc-token，扫描报告因此不会因为多一类前缀就换词。
+_BFC_ALT = "|".join(re.escape(p[len(TOKEN_PREFIX):]) for p in SECRET_PREFIXES)
+
 
 # 每条是 (正则, 替换文本, 种类名)。种类名会写进审计包的 credential_scan，
 # 让读包的人知道「我们到底查了哪些形态」，而不是一句「保证没有凭据」。
 _PATTERNS: tuple[tuple[re.Pattern, str, str], ...] = (
-    (re.compile(r"bfc_(?:tk|ex|rv|ad)_[A-Za-z0-9_\-]{8,}"), "bfc_…[REDACTED]", "bfc-token"),
+    (re.compile(r"bfc_(?:" + _BFC_ALT + r")[A-Za-z0-9_\-]{8,}"), "bfc_…[REDACTED]", "bfc-token"),
     (re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{8,}", re.I), "Bearer [REDACTED]", "bearer"),
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}"), "sk-[REDACTED]", "openai-key"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"), "gh-[REDACTED]", "github-token"),

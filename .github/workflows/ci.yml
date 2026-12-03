@@ -101,6 +101,6 @@ jobs:
           bad=$(git ls-files | grep -Ei '\.(db|db-wal|db-shm|key|pem|pfx|zip|exe|msi)$' || true)
           if [ -n "$bad" ]; then echo "出现了不该入库的文件:"; echo "$bad"; exit 1; fi
           echo "--- 禁止入库的凭据形态 ---"
-          hits=$(git grep -nE '(ghp_[A-Za-z0-9]{20,}|bfc_(tk|ex|rv|ad)_[A-Za-z0-9_-]{10,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY)' -- . || true)
+          hits=$(git grep -nE '(ghp_[A-Za-z0-9]{20,}|bfc_(tk|ex|rv|ad|mb)_[A-Za-z0-9_-]{10,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY)' -- . || true)
           if [ -n "$hits" ]; then echo "疑似凭据:"; echo "$hits"; exit 1; fi
           echo "OK"

@@ -137,8 +137,14 @@ def main(argv: list[str] | None = None) -> int:
                       help="形如 notebooks/abc123")
     nf.add_argument("--dry-run", action="store_true",
                       help="只算快照与指纹，不联网、不写库")
+    nf.add_argument("--force", action="store_true",
+                      help="上一次投递结果未知时仍然重发（先人工核对笔记本）")
     nfs = sub.add_parser("notebook-status")
     nfs.add_argument("task_id")
+    nfs.add_argument("--notebook", default="",
+                       help="只看这一本；省略则列出所有笔记本的投递记录")
+    nfs.add_argument("--refresh", action="store_true",
+                       help="用 get_source 复查远端状态（要联网、要令牌）")
     a = p.parse_args(argv)
     if a.cmd == "restore":
         # 恢复前先做端口预检，再打开数据库；open_council 可能执行 schema / key 自愈。
@@ -198,7 +204,24 @@ def _dispatch(a, s, db, council) -> int:
         return 0
     if a.cmd == "notebook-status":
         from . import notebook_bridge as NB
-        dump(NB.feed_status(council, a.task_id) or {"fed": False})
+        try:
+            if a.refresh:
+                if not a.notebook:
+                    print("错误: --refresh 必须同时给 --notebook", file=sys.stderr)
+                    return 2
+                dump(NB.confirm_source(council, a.task_id, a.notebook))
+            elif a.notebook:
+                rec = NB.feed_status(council, a.task_id, a.notebook)
+                dump(dict(rec, status_label=NB.describe_state(rec))
+                     if rec else {"fed": False, "status_label": "未投递"})
+            else:
+                recs = NB.feed_status(council, a.task_id)
+                dump({"task_id": a.task_id, "notebooks": {
+                    k: dict(v, status_label=NB.describe_state(v))
+                    for k, v in sorted(recs.items())}})
+        except NB.BridgeError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 2
         return 0
     if a.cmd == "notebook-feed":
         from . import notebook_bridge as NB
@@ -209,7 +232,8 @@ def _dispatch(a, s, db, council) -> int:
                     else plan["text"][:4000] + "\n…（dry-run 只显示前 4000 字符）"
                 dump(plan)
             else:
-                dump(NB.feed_task(council, a.task_id, a.notebook))
+                dump(NB.feed_task(council, a.task_id, a.notebook,
+                                     force=a.force))
         except NB.BridgeError as exc:
             print(f"错误: {exc}", file=sys.stderr)
             return 2

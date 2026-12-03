@@ -1,3 +1,57 @@
+## v0.1.1-rc12 — 2026-12-03　rc11 外发通道第二轮硬化（GPT 审计五条）
+
+审计出处：`docs/AUDIT-CODEX-rc11-Gemini-Notebook.md`（审计对象提交 `6523422c`，发布 v0.1.1-rc11）。五条意见全部按原文修，没有一条被降级或跳过。
+
+### AUDIT-RC11-01「确认后可能发送另一份内容」（严重）
+
+- 确认框原来只展示前 3000 字符，发送时调 `feed_task()` 按任务 ID **重新读库**。t0 看到 A，t1 任务被改，t2 点发送，t3 发出去的是 B。
+- `NotebookFeedDialog` 构造时把正文冻结进 `self.markdown`，发送改走新增的 `NB.feed_confirmed(council, tid, notebook, markdown, ...)`——这个函数**只发传进来的字符串**，不读库。
+- 预览改为全文（`setPlainText(self.markdown)`），不再 `[:3000]`。要发更新版就关掉重开、重新看一遍。
+- 后台线程原来直接改 Qt 控件，改成 `progress = Signal(str)` / `done` / `failed`，线程只 emit。
+
+### AUDIT-RC11-02「脱敏缺 mobile 令牌类别」（严重）
+
+- 签发端有 `bfc_mb_`，`security._PATTERNS` 只列了 `tk_/ex_/rv_/ad_` 四类 → 移动端令牌会**原样发到 Google**。
+- 新增 `ROLE_TOKEN_PREFIXES` + `TICKET_PREFIX` → `SECRET_PREFIXES`，再加 `token_prefix_for_role()`。**签发与脱敏共用这一张表**。
+- 脱敏正则改为**由表生成**（`_BFC_ALT`），不再手写。`core.py` 两处硬编码前缀字典（含 `reenable_executor` 里会静默降级成 `bfc_ex_` 的 `.get`）全部换成 `token_prefix_for_role()`。
+- 快照尾注从「不包含凭据」改成列出实际扫描的 11 类（`SCRUB_KINDS`）。
+- CI 的凭据扫描正则同步补 `mb`（独立实现，故意的第二道防线）。
+
+### AUDIT-RC11-03「跨秒重试重复上传」（一般）
+
+- 快照头部原写 `- 快照生成：<时间戳>`，时间进正文就进 SHA-256 → 跨秒指纹不同 → 重复建资料。改成 `- 快照服务版本：%s`。
+- 投递记录从「每任务一条」改「每 (任务,笔记本) 一条」：`RECORD_PREFIX = "notebook_feed:"` + `_record_key(tid, notebook)`。旧 `notebook_feed` 键保留只读兼容，且只能判「待核对」（旧指纹含时间，不可比）。
+- 新增 `_reserve()`：在 `with council.db.tx()`（BEGIN IMMEDIATE）内查记录 + 写 `pending` 占位，**占位与判断同一事务**。原来的「先查（无事务）→ 发 → 写」会让两个人各发一份。
+
+### AUDIT-RC11-04「已上传 ≠ 可读」（一般）
+
+- `_parse_source()` 改为优先读官方 `structuredContent`，退回 `content` 文本块，都没有返回 `{}`（调用方判 `unknown`，不当成功）。
+- 新增五态：`STATE_PENDING / SENT / READABLE / FAILED / UNKNOWN`。`PROCESSING` 记 `sent`（标签「已受理（远端处理中）」），`ACTIVE` 记 `readable`。
+- 新增 `confirm_source()`：用 `get_source` 复查，能把 `sent` 升到 `readable`；没有资料名时报错而不是猜。
+- 网络异常 → 记 `unknown` → **原样抛出**，绝不自动重发。人工确认后可 `--force` 或界面点「是」。
+
+### AUDIT-RC11-05「缺 x-goog-user-project」（一般）
+
+- `McpTransport` 新增 `quota_project` 参数，回落读 `BFC_NOTEBOOK_QUOTA_PROJECT`；`_post()` 按需加头。
+- `probe_remote()` 返回里带上 `quota_project`（用 `getattr` 取，避免旧假 transport 崩）。
+
+### CLI
+
+- `notebook-feed --force`：上次结果未知时人工确认后重发。
+- `notebook-status --notebook` / `--refresh`：按笔记本查记录、联网复查是否真可读。`--refresh` 缺 `--notebook` 时报错退出码 2。
+
+### 验证
+
+- 平台 A（Debian 12 / Python 3.11.2）：`Ran 415 tests in 162.904s` + `OK (skipped=1)`，退出码 0。`selfcheck` 16/16、`gui_smoke` 9/9、`pyflakes` 零输出。
+- 测试 392 → **415**（新增 23 项：确认稿冻结 3 / 线程守卫 2 / 指纹稳定 4 / 令牌类别 5 / quota 头 3 / 投递状态 6）。v0.1.0 的 21 项原样在位，无删除、无跳过、无放宽断言。
+- 有一条**反证用例** `test_repository_path_would_have_picked_up_the_change`：主动证明走老路径确实会带上改动，说明冻结不是过度设计。
+- schema **未变**（仍 v4），不需要迁移。
+
+### 仍未做
+
+- **真实 Google 令牌下的端到端投递**：本机无 Google 凭据，一次都没真发过。所有「发得出去」的判断来自假 transport。
+- 平台 B（CI 与 Windows 真机）415 项、GUI 真窗口人工验收、exe 打包。
+
 # CHANGELOG
 
 本文件只记「对使用者有意义」的变更。每条都能在 `docs/` 里找到证据。

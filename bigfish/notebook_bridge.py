@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .security import _PATTERNS  # 复用同一套脱敏正则，不另立一套
+from .security import SCRUB_KINDS, _PATTERNS  # 复用同一套脱敏正则，不另立一套
 
 SERVICE = "bigfish-council"
 DEFAULT_ENDPOINT = "https://notebook.googleapis.com/mcp"
@@ -52,6 +52,11 @@ ENV_TOKEN = "BFC_NOTEBOOK_TOKEN"
 ENV_TOKEN_FILE = "BFC_NOTEBOOK_TOKEN_FILE"
 ENV_ENDPOINT = "BFC_NOTEBOOK_ENDPOINT"
 ENV_MAX_CHARS = "BFC_NOTEBOOK_MAX_CHARS"
+
+# ADC（Application Default Credentials）签发的令牌必须带项目请求头，
+# 否则 Google 回 403 说配额项目未设置。可选：不配就不发这个头（OAuth
+# 用户令牌不需要）。
+ENV_QUOTA_PROJECT = "BFC_NOTEBOOK_QUOTA_PROJECT"
 
 DEFAULT_MAX_CHARS = 200_000
 LOG_NAME = "notebook-feed.jsonl"
@@ -141,10 +146,14 @@ class McpTransport:
     早已换成官方 SDK，两件事不冲突。
     """
 
-    def __init__(self, token: str, endpoint: str | None = None, timeout: float = 45.0):
+    def __init__(self, token: str, endpoint: str | None = None, timeout: float = 45.0,
+                 quota_project: str | None = None):
         self.token = token or ""
         self.endpoint = endpoint or _endpoint()
         self.timeout = timeout
+        self.quota_project = (quota_project
+                             if quota_project is not None
+                             else (os.environ.get(ENV_QUOTA_PROJECT) or "").strip())
         self._rid = 0
         self._ready = False
         self.calls = 0  # 供测试断言「有没有真的发请求」
@@ -163,6 +172,10 @@ class McpTransport:
         req.add_header("MCP-Protocol-Version", PROTOCOL)
         if self.token:
             req.add_header("Authorization", "Bearer " + self.token)
+        if self.quota_project:
+            # ADC 路径（gcloud auth application-default）必需。用户 OAuth
+            # 令牌不需要，所以只是可选。
+            req.add_header("x-goog-user-project", self.quota_project)
         self.calls += 1
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
@@ -269,7 +282,10 @@ def build_task_digest(council, tid: str) -> dict:
     lines.append("- 状态：%s（%s）" % (clean(task.get("status")),
                                      clean(task.get("status_label"))))
     lines.append("- 更新时间：%s" % _fmt_ts(task.get("updated_at")))
-    lines.append("- 快照生成：%s · 服务 %s" % (_fmt_ts(time.time()), __version__))
+    # 刻意**不**写生成时间：它进了正文就进了指纹，同一份内容在不同秒
+    # 生成会得到不同 sha256，去重永远失效（rc10 审计第 3 条）。时间只写在
+    # 本地投递记录里。
+    lines.append("- 快照服务版本：%s" % __version__)
     lines.append("")
     lines.append("## 目标")
     lines.append("")
@@ -357,6 +373,9 @@ def build_task_digest(council, tid: str) -> dict:
     lines.append("这份文件由议事厅机器单向生成，只包含任务正文与审查记录，"
                  "不包含任何凭据、执行票、令牌哈希或幂等缓存。")
     lines.append("")
+    lines.append("导出前会按项目内同一套规则扫描并替换：%s"
+                 % "、".join(SCRUB_KINDS))
+    lines.append("")
     lines.append("**它不构成投票。** 审查结论必须由人在议事厅界面或命令行里"
                  "录入；在这里写下的评审意见不会自动计入票数。")
     if hits:
@@ -380,73 +399,208 @@ def build_task_digest(council, tid: str) -> dict:
         "scrubbed": hits,
     }
 
-
 # --------------------------------------------------------------- 编排队列
-# 同一任务 + 同一版本只喂一次：重复推同样的资料只会把笔记本撑满，
-# 而 Gemini 侧看到的是同一份内容。指纹存在 meta 表里（随库备份、随库恢复），
-# 不新建表 —— schema 版本保持 4，rc11 不需要迁移。
-META_KEY = "notebook_feed"
+# 投递记录按 (任务, 笔记本) 各存一行，不再「每任务只存最近一次」。
+# 原因（rc10 审计第 3 条）：只存最新一条时，A 本喂过 → 换 B 本 → 再回 A 本，
+# 记录已被 B 覆盖，A 会被当成没喂过，于是同一份内容在 A 里出现第二份。
+# 指纹只由**正文**算，不含生成时间：跨秒重试才匹配得上同一份内容。
+META_KEY = "notebook_feed"           # rc11 旧格式：单键，每任务只留最新一条
+RECORD_PREFIX = "notebook_feed:"     # 新格式：(任务, 笔记本) 一行
+
+STATE_PENDING = "pending"    # 已占位，正在发（并发第二次看到这个就该停）
+STATE_SENT = "sent"          # 远端受理，但未必可读
+STATE_READABLE = "readable"  # get_source 确认 ACTIVE
+STATE_FAILED = "failed"      # 远端明确失败
+STATE_UNKNOWN = "unknown"    # 网络中断：不知道远端到底建没建
+
+STATE_LABELS = {
+    STATE_PENDING: "待核对（正在发送，或上一条没有结果）",
+    STATE_SENT: "已受理（远端仍在处理，尚不可读）",
+    STATE_READABLE: "可读（远端确认 ACTIVE）",
+    STATE_FAILED: "失败（远端明确报错）",
+    STATE_UNKNOWN: "待核对（网络中断，不知道远端是否已建）",
+}
+REMOTE_STATE_LABELS = {"PROCESSING": "已受理（远端处理中）", "ACTIVE": "可读",
+                       "FAILED": "失败", "DELETING": "删除中"}
 
 
-def _feed_state(council) -> dict:
+def _record_key(tid: str, notebook: str) -> str:
+    return RECORD_PREFIX + str(tid) + ":" + str(notebook)
+
+
+def _load_record(blob: Any) -> dict:
+    try:
+        rec = json.loads(blob) if blob else {}
+    except (TypeError, ValueError):
+        return {}
+    return rec if isinstance(rec, dict) else {}
+
+
+def _record_get(council, tid: str, notebook: str) -> dict:
+    row = council.db.one("SELECT value FROM meta WHERE key=?",
+                         (_record_key(tid, notebook),))
+    return _load_record(row["value"]) if row else {}
+
+
+def _legacy_record(council, tid: str, notebook: str) -> dict:
+    """读取 rc11 的单键格式。旧指纹含生成时间，只能拿来做「待核对」判断。"""
     row = council.db.one("SELECT value FROM meta WHERE key=?", (META_KEY,))
     if row is None:
         return {}
-    try:
-        state = json.loads(row["value"])
-    except (TypeError, ValueError):
+    rec = (_load_record(row["value"]) or {}).get(tid)
+    if not isinstance(rec, dict) or rec.get("notebook") != notebook:
         return {}
-    return state if isinstance(state, dict) else {}
+    return dict(rec)
 
 
-def feed_status(council, tid: str) -> dict:
-    """某条任务最后一次成功喂料的记录（没有就返回空 dict）。"""
-    state = _feed_state(council)
-    rec = state.get(tid)
-    return dict(rec) if isinstance(rec, dict) else {}
+def feed_status(council, tid: str, notebook: str | None = None) -> dict:
+    """某个 (任务, 笔记本) 的最后一条投递记录；没有就返回空 dict。"""
+    if notebook:
+        rec = _record_get(council, tid, notebook)
+        if rec:
+            return rec
+        return _legacy_record(council, tid, notebook)
+    rows = council.db.query(
+        "SELECT key, value FROM meta WHERE key LIKE ? ORDER BY key",
+        (RECORD_PREFIX + str(tid) + ":%",))
+    out = {}
+    for r in rows:
+        out[r["key"][len(RECORD_PREFIX):]] = _load_record(r["value"])
+    legacy = council.db.one("SELECT value FROM meta WHERE key=?", (META_KEY,))
+    if legacy:
+        rec = (_load_record(legacy["value"]) or {}).get(tid)
+        if isinstance(rec, dict) and rec.get("notebook"):
+            out.setdefault(rec["notebook"], rec)
+    return out
 
 
-def plan_feed(council, tid: str, notebook: str) -> dict:
-    """算出「该不该喂」，**不联网**。先算后发，让 dry-run 与真发共用同一判断。"""
-    digest = build_task_digest(council, tid)
-    last = feed_status(council, tid)
-    same = (last.get("sha256") == digest["sha256"]
-            and last.get("version") == digest["version"]
-            and last.get("notebook") == notebook)
-    return dict(digest, notebook=notebook, last=last, unchanged=same,
-                should_feed=not same)
+def describe_state(rec: dict) -> str:
+    """给人看的一句话状态。远端状态优先于本地记录。"""
+    if not rec:
+        return "未投递"
+    remote = str(rec.get("remote_state") or "").upper()
+    if remote in REMOTE_STATE_LABELS:
+        return "%s（远端 %s）" % (REMOTE_STATE_LABELS[remote], remote)
+    return STATE_LABELS.get(str(rec.get("state") or ""), "未知")
 
 
 SOURCE_TITLE = "大肥鱼议事厅 · {title} · v{version}"
 
 
-def _record_feed(council, tid: str, rec: dict) -> None:
-    current = _feed_state(council)
-    current[tid] = rec
-    blob = json.dumps(current, ensure_ascii=False, sort_keys=True)
-    with council.db.tx() as c:
-        c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)",
-                  (META_KEY, blob))
-
-
-def feed_task(council, tid: str, notebook: str, transport: "McpTransport | None" = None,
-              trace: bool = True) -> dict:
-    """把任务快照作为一份 text/markdown 资料推进笔记本。
-
-    notebook 形如 ``notebooks/abc123``。返回值里**没有 token、没有原始响应**，
-    只有「喂了什么、多大、脱敏几处、指纹多少」。
-
-    重复调用同版本同笔记本是幂等的：命中指纹直接返回 fed=False，不联网。
-    """
+def _check_notebook(notebook: str) -> str:
     notebook = (notebook or "").strip()
     if not notebook.startswith("notebooks/") or len(notebook) < 12:
         raise BridgeError("笔记本名要写成 notebooks/{id}，当前是 %r" % notebook)
+    return notebook
+
+
+def plan_feed(council, tid: str, notebook: str) -> dict:
+    """算出「该不该喂」，**不联网**。dry-run 与真发共用这一套判断。"""
+    digest = build_task_digest(council, tid)
+    notebook = (notebook or "").strip()
+    rec = _record_get(council, tid, notebook)
+    legacy = {} if rec else _legacy_record(council, tid, notebook)
+    last = rec or legacy
+    same = bool(last) and last.get("sha256") == digest["sha256"]
+    needs_review = False
+    unchanged = False
+    if same and last.get("state") in (STATE_SENT, STATE_READABLE):
+        unchanged = True
+    elif same and last.get("state") in (STATE_PENDING, STATE_UNKNOWN):
+        needs_review = True
+    elif last and not last.get("state") and last.get("version") == digest["version"]:
+        # 旧格式的 sha256 里混着生成时间，和当前指纹对不上。同一版本却对不上
+        # 时无法判断是不是同一份内容 —— 交给人核对，不自动再建一份。
+        needs_review = True
+    return dict(digest, notebook=notebook, last=last, unchanged=unchanged,
+                needs_review=needs_review,
+                should_feed=(not unchanged) and (not needs_review),
+                status_label=describe_state(last))
+
+
+def _reserve(council, tid: str, notebook: str, sha: str, version: Any,
+             chars: int, force: bool) -> tuple[str, dict]:
+    """在**同一个写事务**里判断 + 占位，因此并发只有一方能继续往下走。
+
+    返回 (verdict, 旧记录)：ok=可以发 / skip=已喂过 / review=结果未知需核对。
+    """
+    with council.db.tx() as c:
+        row = c.execute("SELECT value FROM meta WHERE key=?",
+                        (_record_key(tid, notebook),)).fetchone()
+        rec = _load_record(row["value"]) if row else {}
+        same = bool(rec) and rec.get("sha256") == sha
+        state = rec.get("state")
+        if same and not force:
+            if state in (STATE_SENT, STATE_READABLE):
+                return "skip", rec
+            if state in (STATE_PENDING, STATE_UNKNOWN):
+                return "review", rec
+        placeholder = {
+            "at": time.time(), "state": STATE_PENDING, "sha256": sha,
+            "chars": chars, "version": version, "notebook": notebook,
+        }
+        c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)",
+                  (_record_key(tid, notebook),
+                   json.dumps(placeholder, ensure_ascii=False, sort_keys=True)))
+        return "ok", rec
+
+
+def _finish(council, tid: str, notebook: str, rec: dict) -> None:
+    with council.db.tx() as c:
+        c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)",
+                  (_record_key(tid, notebook),
+                   json.dumps(rec, ensure_ascii=False, sort_keys=True)))
+
+
+def feed_task(council, tid: str, notebook: str, transport: "McpTransport | None" = None,
+              trace: bool = True, force: bool = False) -> dict:
+    """按库里当前内容生成快照并发送（CLI 路径）。
+
+    GUI 不走这里：GUI 在确认框里冻结正文后调 feed_confirmed()，保证
+    「看到的」和「发出去的」是同一串字节。
+    """
+    notebook = _check_notebook(notebook)
     plan = plan_feed(council, tid, notebook)
-    if not plan["should_feed"]:
+    if not plan["should_feed"] and not force:
         return {"task_id": tid, "version": plan["version"], "fed": False,
-                "reason": "同版本同笔记本已喂过，指纹一致",
+                "reason": ("同版本同笔记本已喂过，指纹一致"
+                           if plan["unchanged"] else
+                           "上一次投递结果未知，请先核对笔记本再决定是否重发"),
+                "needs_review": plan["needs_review"],
                 "sha256": plan["sha256"], "notebook": notebook,
-                "last": plan["last"]}
+                "status_label": plan["status_label"], "last": plan["last"]}
+    return feed_confirmed(council, tid, notebook, plan["text"],
+                          version=plan["version"], transport=transport,
+                          trace=trace, force=force, scrubbed=plan["scrubbed"])
+
+
+def feed_confirmed(council, tid: str, notebook: str, markdown: str,
+                   version: Any = None, transport: "McpTransport | None" = None,
+                   trace: bool = True, force: bool = False,
+                   scrubbed: int | None = None) -> dict:
+    """发送**调用方已确认过的那串正文**，不再回头读数据库。
+
+    GUI 与 CLI 都收口到这里：确认框里显示什么，发出去的就是什么。
+    去重按 (任务, 笔记本, 正文指纹)，占位与判断在同一个写事务里完成。
+    """
+    notebook = _check_notebook(notebook)
+    if not isinstance(markdown, str) or not markdown.strip():
+        raise BridgeError("确认稿为空，拒绝发送")
+    sha = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+    chars = len(markdown)
+    injected = transport is not None
+    verdict, prev = _reserve(council, tid, notebook, sha, version, chars, force)
+    if verdict == "skip":
+        return {"task_id": tid, "version": prev.get("version"), "fed": False,
+                "reason": "同版本同笔记本已喂过，指纹一致", "sha256": sha,
+                "notebook": notebook, "needs_review": False,
+                "status_label": describe_state(prev), "last": prev}
+    if verdict == "review":
+        return {"task_id": tid, "version": prev.get("version"), "fed": False,
+                "reason": "上一次投递结果未知（远端可能已经建了资料），"
+                          "请先在笔记本里核对；确认没有再去 CLI 加 --force",
+                "sha256": sha, "notebook": notebook, "needs_review": True,
+                "status_label": describe_state(prev), "last": prev}
 
     if transport is None:
         # 只有真正要发请求时才读令牌。调用方注入了 transport 就说明它自己负责
@@ -455,41 +609,118 @@ def feed_task(council, tid: str, notebook: str, transport: "McpTransport | None"
         transport = McpTransport(token, timeout=60.0)
     else:
         origin = "injected"
-    title = SOURCE_TITLE.format(title=(plan.get("task_id") or ""),
-                                version=plan["version"])
-    result = transport.call("create_source", {
-        "parent": notebook,
-        "source": {
-            "displayName": title,
-            "mimeType": "text/markdown",
-            "textContent": {"content": plan["text"]},
-        },
-    })
+    title = SOURCE_TITLE.format(title=str(tid), version=version if version is not None else "?")
+    try:
+        result = transport.call("create_source", {
+            "parent": notebook,
+            "source": {
+                "displayName": title,
+                "mimeType": "text/markdown",
+                "textContent": {"content": markdown},
+            },
+        })
+    except BridgeError as exc:
+        # 远端到底建没建？不知道。留一条待核对记录，绝不自动重发。
+        rec = {"at": time.time(), "state": STATE_UNKNOWN, "sha256": sha,
+               "chars": chars, "version": version, "notebook": notebook,
+               "error": exc.__class__.__name__, "token_origin": origin}
+        _finish(council, tid, notebook, rec)
+        raise
+
     source = _parse_source(result)
+    remote_state = str(source.get("state") or "").upper()
+    state = STATE_SENT
+    if remote_state == "FAILED":
+        state = STATE_FAILED
+    elif remote_state == "ACTIVE":
+        state = STATE_READABLE
+    # 只解析到「已受理」不够：官方资料还有 PROCESSING/ACTIVE/FAILED，
+    # 受理不等于可读。用 get_source 追一次（注入 transport 时由调用方决定，
+    # 免得测试里的假 transport 被额外调用）。
+    if (not injected) and remote_state == "PROCESSING" and source.get("name"):
+        try:
+            probe = _parse_source(transport.call("get_source", {"name": source["name"]}))
+            if probe.get("state"):
+                remote_state = str(probe["state"]).upper()
+                source.update(probe)
+                if remote_state == "ACTIVE":
+                    state = STATE_READABLE
+                elif remote_state == "FAILED":
+                    state = STATE_FAILED
+        except BridgeError:
+            state = STATE_UNKNOWN
+    if not source.get("name"):
+        # 没拿到资源名就无从核对，按待核对记账而不是「成功」。
+        state = STATE_UNKNOWN if state != STATE_FAILED else state
     rec = {
-        "at": time.time(),
-        "version": plan["version"],
-        "sha256": plan["sha256"],
-        "chars": plan["chars"],
-        "scrubbed": plan["scrubbed"],
-        "notebook": notebook,
-        "source": source,
-        "token_origin": origin,
+        "at": time.time(), "state": state, "sha256": sha,
+        "chars": chars, "scrubbed": scrubbed, "version": version,
+        "notebook": notebook, "source": source, "remote_state": remote_state,
+        "status_label": describe_state({"state": state, "remote_state": remote_state}),
+        "token_origin": origin, "fetched": transport.calls,
     }
-    _record_feed(council, tid, rec)
+    _finish(council, tid, notebook, rec)
     if trace:
         council.db.audit("notebook_bridge", "notebook.feed", tid,
-                          "v%s %d 字符 指纹 %s"
-                          % (plan["version"], plan["chars"], plan["sha256"][:12]))
-    return {"task_id": tid, "version": plan["version"], "fed": True,
+                          "v%s %d 字符 指纹 %s %s"
+                          % (version, chars, sha[:12], state))
+    return {"task_id": tid, "version": version, "fed": True,
             "notebook": notebook, "source": source,
-            "chars": plan["chars"], "scrubbed": plan["scrubbed"],
-            "sha256": plan["sha256"], "token_origin": origin,
-            "fetched": transport.calls}
+            "chars": chars, "scrubbed": scrubbed, "sha256": sha,
+            "state": state, "remote_state": remote_state,
+            "status_label": rec["status_label"],
+            "needs_review": state == STATE_UNKNOWN,
+            "token_origin": origin, "fetched": transport.calls}
+
+
+def confirm_source(council, tid: str, notebook: str,
+                   transport: "McpTransport | None" = None) -> dict:
+    """用 get_source 复查上一次投递到底可读了没有（CLI notebook-status --refresh）。"""
+    notebook = _check_notebook(notebook)
+    rec = _record_get(council, tid, notebook)
+    name = ((rec.get("source") or {}).get("name") or "").strip()
+    if not name:
+        raise BridgeError("本地没有记录到资料名，无法复查；请到笔记本里人工核对")
+    if transport is None:
+        token, origin = load_token()
+        transport = McpTransport(token, timeout=60.0)
+    else:
+        origin = "injected"
+    probe = _parse_source(transport.call("get_source", {"name": name}))
+    remote = str(probe.get("state") or "").upper()
+    state = STATE_SENT
+    if remote == "ACTIVE":
+        state = STATE_READABLE
+    elif remote == "FAILED":
+        state = STATE_FAILED
+    src = dict(rec.get("source") or {})
+    src.update(probe)
+    rec.update({"state": state, "remote_state": remote, "source": src,
+                "checked_at": time.time(), "token_origin": origin})
+    rec["status_label"] = describe_state(rec)
+    _finish(council, tid, notebook, rec)
+    return rec
 
 
 def _parse_source(result: dict) -> dict:
-    """从 tools/call 结果里挑出资料名与状态。拿不到就返回空，绝不猜。"""
+    """从 tools/call 结果里挑出资料名与状态。拿不到就返回空，绝不猜。
+
+    优先 structuredContent（官方示例的形状），再退回 text 块；两者都没有
+    就返回空 —— 调用方据此判「待核对」，不会把空响应当成功。
+    """
+    out: dict[str, Any] = {}
+    sc = result.get("structuredContent")
+    if isinstance(sc, dict):
+        cand = sc.get("source") if isinstance(sc.get("source"), dict) else sc
+        for k in ("name", "displayName", "state", "mimeType"):
+            if cand.get(k) is not None:
+                out[k] = cand[k]
+        if not out:
+            for k in ("name", "displayName", "state", "mimeType"):
+                if sc.get(k) is not None:
+                    out[k] = sc[k]
+    if out:
+        return out
     raw = _text_of(result)
     if not raw:
         return {}
@@ -500,7 +731,6 @@ def _parse_source(result: dict) -> dict:
         return {"raw": raw[:160]}
     if not isinstance(payload, dict):
         return {"raw": raw[:160]}
-    out: dict[str, Any] = {}
     for k in ("name", "displayName", "state", "mimeType"):
         if payload.get(k) is not None:
             out[k] = payload[k]
@@ -528,5 +758,6 @@ def probe_remote(token: str | None = None, timeout: float = 20.0) -> dict:
         "missing_write_tools": missing,
         "usable": not missing,
         "read_tools_present": sorted(set(names) & READ_TOOLS),
+        "quota_project": getattr(t, "quota_project", "") or "",
         "authenticated": bool(token),
     }

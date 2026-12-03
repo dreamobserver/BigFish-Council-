@@ -350,6 +350,330 @@ class TestProbe(Base):
 
 
 
+def _qt():
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+class AuditedTransport(FakeTransport):
+    '''可编排返回值的假 transport：按顺序吐出不同的 tools/call 结果。'''
+
+    def __init__(self, results=None):
+        super().__init__()
+        self.results = list(results or [])
+        self.seen = []
+
+    def call(self, name, arguments):
+        if name not in NB.ALLOWED_TOOLS:
+            raise NB.ToolNotAllowed('工具 %s 不在白名单内' % name)
+        self.calls += 1
+        self.sent.append((name, arguments))
+        self.seen.append(name)
+        if not self.results:
+            return structured(NBOOK + '/sources/src-1', state='PROCESSING')
+        return self.results.pop(0)
+
+
+def structured(name=None, state=None, **kw):
+    '''官方文档里的 structuredContent 形状（不是 rc11 当年的纯文本块）。'''
+    body = dict(kw)
+    if name:
+        body['name'] = name
+    if state:
+        body['state'] = state
+    return {'structuredContent': {'source': body}}
+
+
+class TestConfirmedBytes(Base):
+    '''审计第 1 条：确认后发出去的，必须是确认时看到的那串字节。'''
+
+    def test_dialog_freezes_text_and_sends_exactly_it(self):
+        from bigfish import gui
+        task = self.task(prompt='原始 prompt')
+        _qt()
+        d = gui.NotebookFeedDialog(None, self.c, task['id'], NBOOK)
+        frozen = d.markdown
+        # 确认框开着的时候任务被改了（现实里就是另一个人在另一个窗口点了送审）
+        self.c.update_prompt(task['id'], '确认框打开后才写进去的新 prompt', '事后修改')
+        tr = FakeTransport()
+        out = NB.feed_confirmed(self.c, task['id'], NBOOK, frozen,
+                                version=d.plan['version'], transport=tr)
+        self.assertTrue(out['fed'])
+        sent = tr.sent[0][1]['source']['textContent']['content']
+        self.assertEqual(sent, frozen, '发出去的内容必须与确认稿逐字节相同')
+        self.assertNotIn('确认框打开后才写进去的新 prompt', sent)
+
+    def test_repository_path_would_have_picked_up_the_change(self):
+        # 反证：同一次修改，走「按任务重新读库」的路径就会带上新正文。
+        # 这条不是在抱怨产品，只是说明为什么 GUI 必须冻结。
+        task = self.task(prompt='原始 prompt')
+        self.c.update_prompt(task['id'], '事后改的新 prompt', '事后修改')
+        tr = FakeTransport()
+        NB.feed_task(self.c, task['id'], NBOOK, transport=tr)
+        sent = tr.sent[0][1]['source']['textContent']['content']
+        self.assertIn('事后改的新 prompt', sent)
+
+    def test_preview_shows_whole_document(self):
+        from bigfish import gui
+        task = self.task(prompt='X' * 6000)
+        _qt()
+        d = gui.NotebookFeedDialog(None, self.c, task['id'], NBOOK)
+        self.assertEqual(d.preview.toPlainText(), d.markdown,
+                         '预览必须展示全文，截断的预览等于没让人看清就发')
+        self.assertGreater(len(d.markdown), 6000)
+
+
+class TestStableFingerprint(Base):
+    '''审计第 3 条：指纹只由正文决定，跨秒重试必须仍然匹配。'''
+
+    def test_digest_has_no_generation_time(self):
+        import time as _t
+        task = self.task()
+        a = NB.build_task_digest(self.c, task['id'])
+        _t.sleep(1.1)
+        b = NB.build_task_digest(self.c, task['id'])
+        self.assertEqual(a['sha256'], b['sha256'], '同一内容隔一秒不该换指纹')
+        self.assertEqual(a['text'], b['text'])
+
+    def test_same_content_next_second_sends_once(self):
+        import time as _t
+        task = self.task()
+        tr = FakeTransport()
+        self.assertTrue(NB.feed_task(self.c, task['id'], NBOOK, transport=tr)['fed'])
+        _t.sleep(1.1)
+        again = NB.feed_task(self.c, task['id'], NBOOK, transport=tr)
+        self.assertFalse(again['fed'], '跨秒重试不该再建一份资料')
+        self.assertEqual(len(tr.sent), 1)
+
+    def test_a_then_b_then_a_does_not_resend_to_a(self):
+        task = self.task()
+        tr = FakeTransport()
+        other = 'notebooks/another00002'
+        self.assertTrue(NB.feed_task(self.c, task['id'], NBOOK, transport=tr)['fed'])
+        self.assertTrue(NB.feed_task(self.c, task['id'], other, transport=tr)['fed'])
+        back = NB.feed_task(self.c, task['id'], NBOOK, transport=tr)
+        self.assertFalse(back['fed'], 'A→B→A 时 A 已经喂过，不能再建一份')
+        self.assertEqual(len(tr.sent), 2, '总共只该有两份资料（A 一份、B 一份）')
+
+    def test_concurrent_double_send_creates_one_source(self):
+        import threading
+        task = self.task()
+        md = NB.build_task_digest(self.c, task['id'])['text']
+        t1, t2 = FakeTransport(), FakeTransport()
+        barrier = threading.Barrier(2)
+        outs = []
+        lock = threading.Lock()
+
+        def run(tr):
+            barrier.wait()
+            try:
+                r = NB.feed_confirmed(self.c, task['id'], NBOOK, md, transport=tr)
+            except Exception as exc:      # pragma: no cover
+                r = {'error': exc.__class__.__name__}
+            with lock:
+                outs.append(r)
+
+        th = [threading.Thread(target=run, args=(t,)) for t in (t1, t2)]
+        for x in th:
+            x.start()
+        for x in th:
+            x.join(20)
+        self.assertEqual(len(t1.sent) + len(t2.sent), 1,
+                         '并发双击只能有一方真正发出去')
+        self.assertEqual(len([o for o in outs if o.get('fed')]), 1)
+
+class TestOwnTokenClasses(Base):
+    '''审计第 2 条：自家每一类令牌（含 mobile）都必须被替换。'''
+
+    def _fake(self, prefix):
+        # 拼出来而不是写成一整串字面量：仓库里不该出现长得像真票据的字符串，
+        # CI 的凭据扫描会（正确地）把它当泄漏拦下来。
+        return prefix + ('A1b2C3d4E5f6G7h8' * 2)
+
+    def test_every_role_prefix_is_scrubbed(self):
+        from bigfish import security as Sec
+        self.assertIn('bfc_mb_', Sec.SECRET_PREFIXES, 'mobile 前缀必须在共享表里')
+        for prefix in Sec.SECRET_PREFIXES:
+            fake = self._fake(prefix)
+            text, hits = NB.scrub_counted('前 ' + fake + ' 后')
+            self.assertNotIn(fake, text, '%s 没被替换' % prefix)
+            self.assertGreaterEqual(hits, 1)
+
+    def test_mobile_token_in_prompt_does_not_leave(self):
+        fake = self._fake('bfc_mb_')
+        task = self.task(prompt='手机端令牌 ' + fake)
+        text = NB.build_task_digest(self.c, task['id'])['text']
+        self.assertNotIn(fake, text, '移动端令牌跟着快照外发了')
+        self.assertIn('bfc_…[REDACTED]', text)
+
+    def test_issuance_and_scrubbing_share_one_table(self):
+        from bigfish import security as Sec
+        mob = self.c.register_executor('手机端', role='mobile')
+        prefix = Sec.token_prefix_for_role('mobile')
+        self.assertTrue(mob['token'].startswith(prefix))
+        self.assertIn(prefix, Sec.SECRET_PREFIXES)
+        with self.assertRaises(ValueError):
+            Sec.token_prefix_for_role('no-such-role')
+
+    def test_footer_states_what_was_scanned(self):
+        task = self.task()
+        text = NB.build_task_digest(self.c, task['id'])['text']
+        self.assertIn('导出前会按项目内同一套规则扫描并替换', text)
+        self.assertIn('bearer', text)
+
+
+class TestQuotaProjectHeader(Base):
+    '''审计第 5 条：ADC 令牌必须能带上 x-goog-user-project。'''
+
+    def _capture(self, transport):
+        seen = {}
+
+        class FakeReq:
+            def __init__(self, url, data=None, method='GET'):
+                self.headers = {}
+                seen['req'] = self
+
+            def add_header(self, k, v):
+                self.headers[k] = v
+
+        orig_req = NB.urllib.request.Request
+        orig_open = NB.urllib.request.urlopen
+        NB.urllib.request.Request = FakeReq
+
+        def fake_open(req, timeout=None):
+            raise NB.urllib.error.URLError('stub')
+
+        NB.urllib.request.urlopen = fake_open
+        try:
+            try:
+                transport._post('initialize', {'protocolVersion': NB.PROTOCOL})
+            except Exception:
+                pass
+        finally:
+            NB.urllib.request.Request = orig_req
+            NB.urllib.request.urlopen = orig_open
+        return seen.get('req')
+
+    def test_header_is_sent_when_configured(self):
+        t = NB.McpTransport('tok', endpoint='http://stub.invalid/mcp',
+                            quota_project='proj-123')
+        req = self._capture(t)
+        self.assertIsNotNone(req, '请求根本没构造出来')
+        self.assertEqual(req.headers.get('x-goog-user-project'), 'proj-123')
+        self.assertEqual(req.headers.get('Authorization'), 'Bearer tok')
+
+    def test_env_is_read(self):
+        os.environ[NB.ENV_QUOTA_PROJECT] = 'env-proj'
+        try:
+            t = NB.McpTransport('tok', endpoint='http://stub.invalid/mcp')
+            self.assertEqual(t.quota_project, 'env-proj')
+            req = self._capture(t)
+            self.assertEqual(req.headers.get('x-goog-user-project'), 'env-proj')
+        finally:
+            os.environ.pop(NB.ENV_QUOTA_PROJECT, None)
+
+    def test_unset_means_no_header(self):
+        t = NB.McpTransport('tok', endpoint='http://stub.invalid/mcp')
+        req = self._capture(t)
+        self.assertNotIn('x-goog-user-project', req.headers)
+
+
+class TestDeliveryState(Base):
+    '''审计第 4 条：受理 != 可读；未知就记待核对，不许当成功。'''
+
+    def test_structured_content_is_preferred(self):
+        tr = AuditedTransport([structured(NBOOK + '/sources/s1', state='ACTIVE')])
+        task = self.task()
+        out = NB.feed_task(self.c, task['id'], NBOOK, transport=tr)
+        self.assertEqual(out['state'], NB.STATE_READABLE)
+        self.assertEqual(out['source']['name'], NBOOK + '/sources/s1')
+        self.assertIn('可读', out['status_label'])
+
+    def test_processing_is_sent_not_readable(self):
+        tr = AuditedTransport([structured(NBOOK + '/sources/s2', state='PROCESSING')])
+        task = self.task()
+        out = NB.feed_task(self.c, task['id'], NBOOK, transport=tr)
+        self.assertEqual(out['state'], NB.STATE_SENT)
+        self.assertIn('已受理', out['status_label'])
+        self.assertFalse(out['needs_review'])
+
+    def test_failed_state_is_failed(self):
+        tr = AuditedTransport([structured(NBOOK + '/sources/s3', state='FAILED')])
+        task = self.task()
+        out = NB.feed_task(self.c, task['id'], NBOOK, transport=tr)
+        self.assertEqual(out['state'], NB.STATE_FAILED)
+        self.assertIn('失败', out['status_label'])
+
+    def test_empty_payload_is_needs_review_not_success(self):
+        tr = AuditedTransport([{'content': []}])
+        task = self.task()
+        out = NB.feed_task(self.c, task['id'], NBOOK, transport=tr)
+        self.assertTrue(out['needs_review'], '空响应不能算成功')
+        self.assertEqual(out['state'], NB.STATE_UNKNOWN)
+        again = NB.feed_task(self.c, task['id'], NBOOK, transport=tr);
+        self.assertFalse(again['fed'], '待核对状态下不该自动再建一份')
+        self.assertTrue(again['needs_review'])
+
+    def test_network_error_leaves_unknown_and_does_not_resend(self):
+        task = self.task()
+        tr = FakeTransport(fail=NB.BridgeError('连接被重置'))
+        with self.assertRaises(NB.BridgeError):
+            NB.feed_task(self.c, task['id'], NBOOK, transport=tr)
+        rec = NB.feed_status(self.c, task['id'], NBOOK)
+        self.assertEqual(rec['state'], NB.STATE_UNKNOWN)
+        tr2 = FakeTransport()
+        again = NB.feed_task(self.c, task['id'], NBOOK, transport=tr2)
+        self.assertFalse(again['fed'], '远端结果未知时不能自动重发')
+        self.assertEqual(len(tr2.sent), 0)
+        forced = NB.feed_task(self.c, task['id'], NBOOK, transport=tr2, force=True)
+        self.assertTrue(forced['fed'], '人工确认后 --force 应该能重发')
+
+    def test_confirm_source_uses_get_source(self):
+        task = self.task()
+        tr = AuditedTransport([structured(NBOOK + '/sources/s9', state='PROCESSING')])
+        NB.feed_task(self.c, task['id'], NBOOK, transport=tr)
+        tr2 = AuditedTransport([structured(NBOOK + '/sources/s9', state='ACTIVE')])
+        rec = NB.confirm_source(self.c, task['id'], NBOOK, transport=tr2)
+        self.assertEqual(tr2.seen, ['get_source'])
+        self.assertEqual(rec['state'], NB.STATE_READABLE)
+
+    def test_confirm_source_without_name_refuses(self):
+        task = self.task()
+        tr = AuditedTransport([{'content': []}])
+        NB.feed_task(self.c, task['id'], NBOOK, transport=tr)
+        with self.assertRaises(NB.BridgeError) as ctx:
+            NB.confirm_source(self.c, task['id'], NBOOK, transport=AuditedTransport())
+        self.assertIn('资料名', str(ctx.exception))
+
+
+from bigfish import gui as G
+import inspect
+
+class _Rec:
+    pass
+
+class TestWorkerThreadDoesNotTouchWidgets(unittest.TestCase):
+    '''审计第 1 条后半：后台线程只能发信号，控件必须由主线程改。
+
+    Qt 只允许主线程操作控件。这里用源码级检查守住这条：work() 里出现
+    任何 self.<widget>.<setter> 都算退化。比跑一次界面更可靠——因为
+    界面偶发的跨线程改写往往不报错，只是随机崩或者随机不刷新。
+    '''
+
+    def test_send_worker_only_emits(self):
+        src = inspect.getsource(G.NotebookFeedDialog._send)
+        self.assertIn('self.progress.emit', src, '状态更新应该走信号')
+        for bad in ('self.status.setText', 'self.btn_send.setEnabled',
+                    'self.preview.set'):
+            # 只在 work() 内检查：函数体外（主线程）用它们是合法的
+            body = src.split('def work()', 1)[-1]
+            self.assertNotIn(bad, body, 'work() 里不许直接改控件：' + bad)
+
+    def test_progress_signal_is_wired_to_status(self):
+        src = inspect.getsource(G.NotebookFeedDialog.__init__)
+        self.assertIn('self.progress.connect(self.status.setText)', src)
+
+
 class TestGuiFeedDialog(unittest.TestCase):
     """确认框本身也要有测试：它必须在**不联网**的前提下算出快照并展示边界。"""
 

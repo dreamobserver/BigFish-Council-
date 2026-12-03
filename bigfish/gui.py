@@ -400,6 +400,16 @@ class TaskPage(QWidget):
         except NB.BridgeError as exc:
             QMessageBox.warning(self, "无法准备快照", str(exc))
             return
+        if d.plan["needs_review"]:
+            # 上一次结果未知：不能自动重发，也不替人决定。
+            ask = QMessageBox.question(
+                self, "上一次投递结果未知",
+                "上一次发送没有拿到明确结果，远端可能已经建了这份资料。"
+                + chr(10) + "先去笔记本里核对过了、确认没有，才重发。要重发吗？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ask != QMessageBox.Yes:
+                return
+            d.force = True
         d.exec()
         if d.sent:
             self.on_pick(self.list.currentItem(), None)
@@ -478,52 +488,66 @@ class TaskDialog(QDialog):
 
 
 class NotebookFeedDialog(QDialog):
-    """把任务快照喂给 Gemini Notebook 的确认框。
+    """喂料确认框：把快照原样展示，人点发送后**发同一串字节**。
 
-    为什么非要一个确认框，而不是「点一下就发」：这一步会把任务正文、审查意见
-    整段送到 Google 的服务器上。哪怕代码里已经脱敏过、已经白名单出字段，
-    「哪条任务可以外发」最终仍然是人的判断，不该由界面替他决定。
+    rc10 审计第 1 条原来在这里出问题：确认框只展示前 3000 字符，而后台
+    发送时又按任务 ID 重新读了一次数据库 —— 中间新增的审查或改过的正文
+    会跟着出去。现在改成：构造时算一次、冻结成 self.markdown，发送时只发
+    这一份；要发更新版就关掉重开，重新看一眼。
 
-    所以这里先算快照（不联网），把字数、指纹、脱敏命中数、正文前 3000 字符
-    原样摆出来，人看过再点发送。
+    为什么非要一个确认框：这一步会把任务正文、审查意见整段送到 Google 的
+    服务器上。「哪条任务可以外发」最终仍然是人的判断。
     """
 
-    def __init__(self, parent, council, task_id, notebook):
+    # 后台线程不能直接碰控件（Qt 只允许主线程动 UI）。用它把结果交回来。
+    done = Signal(object)
+    failed = Signal(str)
+    progress = Signal(str)          # 后台线程只发信号，控件由主线程改
+
+    def __init__(self, parent, council, task_id, notebook, force=False):
         super().__init__(parent)
         self.council = council
         self.task_id = task_id
         self.notebook = notebook
+        self.force = bool(force)
         self.sent = None
         self.setWindowTitle("喂给 Gemini Notebook")
-        self.resize(860, 640)
+        self.resize(900, 700)
         lay = QVBoxLayout(self)
 
         self.plan = NB.plan_feed(council, task_id, notebook)
+        # 冻结：之后无论库里怎么变，发出去的都是这一串。
+        self.markdown = self.plan["text"]
+        self.sha256 = self.plan["sha256"]
         info = QLabel(
-            "任务 %s · v%s · %d 字符 · 指纹 %s · 脱敏命中 %d 处"
+            "任务 %s · v%s · %d 字符 · 指纹 %s · 脱敏命中 %d 处 · 状态：%s"
             % (task_id, self.plan["version"], self.plan["chars"],
-               self.plan["sha256"][:12], self.plan["scrubbed"]))
+               self.plan["sha256"][:12], self.plan["scrubbed"],
+               self.plan["status_label"]))
         info.setObjectName("Dim")
         lay.addWidget(info)
 
         w = QLabel(
             "目标笔记本：" + notebook + chr(10) +
-            "这一步会把下面这份快照作为一份资料上传到 Google（单向，只新增不修改）。" + chr(10) +
+            "下面这份快照会作为一份 text/markdown 资料上传到 Google（单向，只新增不修改）。" + chr(10) +
+            "发送的就是这里显示的全文，不会再回头读数据库。" + chr(10) +
             "它不构成投票：Gemini 的评审意见仍需你自己贴回议事厅才会计入票数。")
         w.setWordWrap(True)
         lay.addWidget(w)
 
         if not self.plan["should_feed"]:
-            same = QLabel("同版本已经喂过、内容指纹一致，发送会直接跳过（不会重复上传）。")
+            if self.plan["unchanged"]:
+                tip = ("同版本已经喂过、内容指纹一致，发送会直接跳过（不会重复上传）。")
+            else:
+                tip = ("上一次投递结果未知（远端可能已经建了资料）。先到笔记本里核对，"
+                       "确认没有再加 --force，或用「强制重发」按钮。")
+            same = QLabel(tip)
             same.setObjectName("Dim")
             lay.addWidget(same)
 
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
-        text = self.plan["text"]
-        if len(text) > 3000:
-            text = text[:3000] + chr(10) + "…（预览截断，实际上传全文 %d 字符）" % self.plan["chars"]
-        self.preview.setPlainText(text)
+        self.preview.setPlainText(self.markdown)   # 全文，不截断
         lay.addWidget(self.preview, 1)
 
         self.status = QLabel("")
@@ -539,39 +563,53 @@ class NotebookFeedDialog(QDialog):
         row.addWidget(self.btn_send)
         lay.addLayout(row)
 
+        self.progress.connect(self.status.setText)
+        self.done.connect(self._on_done)
+        self.failed.connect(self._on_failed)
+
+    def _on_done(self, out):
+        self.sent = out
+        if isinstance(out, dict) and out.get("fed"):
+            src = out.get("source") or {}
+            self.status.setText("已发送：v%s · %s · 资料 %s"
+                              % (out.get("version"), out.get("status_label"),
+                                 src.get("name") or "（服务端未回名字，请到笔记本核对）"))
+        elif isinstance(out, dict):
+            self.status.setText("跳过：" + str(out.get("reason")))
+        else:
+            self.status.setText("已发送")
+        self.btn_send.setEnabled(True)
+
+    def _on_failed(self, msg):
+        self.status.setText("失败：" + msg)
+        self.btn_send.setEnabled(True)
+
     def _send(self):
         self.btn_send.setEnabled(False)
         self.status.setText("正在检查接口…")
         # 联网全部放后台线程：走代理时一次探测 + 一次上传可能二十秒，
-        # 卡在 UI 线程里整个窗口会假死（rc11 明确不许这么写）。
+        # 卡在 UI 线程里整个窗口会假死。结果通过 signal 回主线程更新。
         def work():
             try:
                 info = NB.probe_remote(timeout=15.0)
                 if not info["usable"]:
-                    self.status.setText(
+                    self.failed.emit(
                         "远端缺少建资料所需工具：" + ", ".join(info["missing_write_tools"]) +
                         "。接口变了就该停下来看，不能猜着发。")
-                    self.btn_send.setEnabled(True)
                     return
-                self.status.setText("正在上传…")
-                out = NB.feed_task(self.council, self.task_id, self.notebook)
+                self.progress.emit("正在上传…")
+                out = NB.feed_confirmed(self.council, self.task_id, self.notebook,
+                                        self.markdown,           # 冻结稿，不重读库
+                                        version=self.plan["version"],
+                                        scrubbed=self.plan["scrubbed"],
+                                        force=self.force)
             except NB.BridgeError as exc:
-                self.status.setText("失败：" + str(exc))
-                self.btn_send.setEnabled(True)
+                self.failed.emit(str(exc))
                 return
-            except Exception as exc:
-                self.status.setText("失败：" + exc.__class__.__name__)
-                self.btn_send.setEnabled(True)
+            except Exception as exc:      # pragma: no cover
+                self.failed.emit(exc.__class__.__name__)
                 return
-            self.sent = out
-            if out.get("fed"):
-                name = (out.get("source") or {}).get("name") or "（服务端未回名字）"
-                self.status.setText(
-                    "已上传：v%s · %d 字符 · 资料 %s"
-                    % (out.get("version"), out.get("chars") or 0, name))
-            else:
-                self.status.setText("跳过：" + str(out.get("reason")))
-            self.btn_send.setEnabled(True)
+            self.done.emit(out)
 
         threading.Thread(target=work, daemon=True).start()
 

@@ -1,27 +1,29 @@
-# BigFish Council / 大肥鱼议事厅 v0.1.1-rc11
+# BigFish Council / 大肥鱼议事厅 v0.1.1-rc12
 
 Windows 本地控制中心 + Tailscale 私网 + VPS DSH 执行器。
 人类在本机批准，云端只能领取**已批准**的任务，回传结果后仍需人类验收。
 
 全程不开放任何公网端口，不使用 Tailscale Funnel。
 
-> **rc11 是新能力：把任务快照单向喂进 Gemini Notebook（原 NotebookLM），让哈基米能看到完整上下文。**
-> 不修 bug，不改 schema（仍 v4），不动任何既有逻辑，数据库不需要迁移。
+> **rc12 是 rc11 那条外发通道的第二轮硬化：GPT 审出五条「你以为发的是 A，发出去的可能是 B」，全部修掉。**
+> 不加新功能，不改 schema（仍 v4），数据库不需要迁移。
 >
-> - **能喂**：`bigfish/notebook_bridge.py` 把任务正文、版本历史、双模型审查记录整理成一份中文 Markdown 快照，通过 Google 官方的 `create_source` 工具推进用户自己的笔记本。CLI 三个子命令（`notebook-probe` / `notebook-feed` / `notebook-status`）+ GUI 一个「喂给 Gemini」按钮。
-> - **喂得安全**：快照先过与 `security._PATTERNS` **同一套** 11 条脱敏正则（执行票、Bearer、`sk-`、PEM 等），并在正文里诚实标注「命中 N 处已替换」。字段是白名单出的——`tickets` / `token_hash` / 幂等响应根本不进取材范围。
-> - **喂得可追溯**：以 `(版本号, 正文 sha256)` 为指纹存 `meta`，同一版本不重复上传（不联网）；每次成功喂料写一条 `audit` 记录。
-> - **喂料不是投票**：`feed_task` 只写 `meta` 与 `audit`，对 `tasks` / `reviews` / `approvals` 没有任何写语句。有测试钉住：喂料前后六张表行数必须全等，`votes.all_approved` 仍为 False。
-> - **工具白名单是常量**：只允许 `create_notebook` 与 `create_source`（加几个只读自检），`update_notebook` 与所有 `delete_*` 刻意不存在。`call()` 先查白名单再发请求，越界调用连一次网络都不产生。
-> - **凭据只从环境变量/文件读**：`BFC_NOTEBOOK_TOKEN` 或 `BFC_NOTEBOOK_TOKEN_FILE`，没有 `--token` 参数（命令行会进 shell 历史与 `ps`）。
+> | 审计意见 | rc11 的问题 | rc12 的处置 |
+> | --- | --- | --- |
+> | 确认后可能发出另一份内容 | 确认框只显示前 3000 字符，发送时按任务 ID **重读数据库**，期间改动会跟着出去 | 确认时把正文**冻结**，发送走 `feed_confirmed()` 只发这串字节，不回库；预览改为全文不截断；后台线程改控件一律走 `Signal` |
+> | 移动端令牌原样外发 | 签发表有 `bfc_mb_`，脱敏表没列 | 前缀合并成一张表 `ROLE_TOKEN_PREFIXES`，正则**由表生成**；签发与脱敏共用 |
+> | 跨秒重试重复上传 | 正文里写了生成时间 → 指纹每次都变 | 正文只写服务版本；记录键从「每任务一条」改「每 (任务,笔记本) 一条」；`_reserve()` 在事务内原子占位 |
+> | 「已上传」被当成「可读」 | 只解析文本块，空响应也记成功 | 优先读官方 `structuredContent`；五态 `pending/sent/readable/failed/unknown`；`confirm_source()` 用 `get_source` 复查 |
+> | 部分 OAuth 配置 403 | 缺 `x-goog-user-project` | 新增可选 `BFC_NOTEBOOK_QUOTA_PROJECT` |
 >
-> **端到端没有跑通，这是明确缺口**：本机（VPS 容器）`/data/.credentials.yaml` 与进程环境里没有任何 Google 令牌，所以真实的「喂进一本笔记本」没做过。已做的是：Google MCP 接口实测（`initialize` 协议协商、7 个工具、`tools/call` 无凭据回 401）、匿名探测（`probe_remote` 真连了 Google）、快照生成与脱敏、幂等判定、25 项测试。详见 [docs/DELIVERY-v0.1.1-rc11.md](docs/DELIVERY-v0.1.1-rc11.md) §6。
+> **边界没变**：仍然单一向外、只新增资料、不读回内容；喂料不构成投票（审查意见必须人在议事厅录入）；写工具白名单仍只有 `create_notebook` / `create_source`；凭据只从环境变量或文件读，绝不走命令行参数。
 >
-> **测试从 367 项涨到 392 项**，v0.1.0 的 21 项原样在位，无删除、无跳过、无放宽断言。三次破坏性反向验证（拆脱敏 / 拆白名单 / 拆幂等）各自都能让测试变红。
-> 平台 A（Debian 12 / Python 3.11.2）**392 项全绿**：`Ran 392 tests in 191.830s` + `OK (skipped=1)`，退出码 0。
-> 平台 B 的 CI 已跑完：`windows-latest` × Python 3.11 / 3.13 各一遍 **392 项全绿**（`Ran 392 tests in 205.635s` / `193.232s`，均 `OK (skipped=1)`，五个 job 全 success，run `46438793890`），两个 job 随后 `selfcheck` 16/16、`gui_smoke` 9/9。本人 Windows 11 真机（`10.0.26200` / Python 3.13.11 / SQLite 3.51.0）也已复跑 **392 项全绿**：`Ran 392 tests in 213.753s` + `OK (skipped=1)`，退出码 0，同机 `selfcheck` 16/16、`gui_smoke` 9/9。
+> **测试从 392 项涨到 415 项**（新增 23 项），v0.1.0 的 21 项原样在位，无删除、无跳过、无放宽断言。新增的 23 项里有一条是**反证用例**：它主动证明「走老路径确实会带上改动」，说明冻结不是过度设计。
+> 平台 A（Debian 12 / Python 3.11.2）**415 项全绿**：`Ran 415 tests in 162.904s` + `OK (skipped=1)`，退出码 0；`selfcheck` 16/16、`gui_smoke` 9/9、`pyflakes` 零输出。
 >
-> **rc11 仍是发布候选，不是生产版。** 还欠：真实 Google 令牌下的端到端、GUI 真窗口验收、exe 打包、rc10/rc11 上的跨设备 MCP 闭环、公司机（Py 3.14.6）复跑。详见 [AUDIT.md](AUDIT.md) §5 与 [docs/DELIVERY-v0.1.1-rc11.md](docs/DELIVERY-v0.1.1-rc11.md) §6。
+> **端到端仍然没跑通，这是本轮最大的缺口**：本机没有任何 Google 令牌，一次真实投递都没做过。所有「发得出去」的判断都来自假 transport。详见 [docs/SECURITY-REVIEW-v0.1.1-rc12.md](docs/SECURITY-REVIEW-v0.1.1-rc12.md) §5 的残余风险 R-rc12-1。
+>
+> **rc12 仍是发布候选，不是生产版。** 还欠：真实 Google 令牌下的端到端、平台 B（CI 与 Windows 真机）415 项、GUI 真窗口验收、exe 打包。详见 [AUDIT.md](AUDIT.md) §5 与 [docs/DELIVERY-v0.1.1-rc12.md](docs/DELIVERY-v0.1.1-rc12.md) §6。
 
 ---
 
@@ -29,11 +31,11 @@ Windows 本地控制中心 + Tailscale 私网 + VPS DSH 执行器。
 
 唯一的正式分发渠道是本仓库的 **GitHub Release**，不额外挂任何分发站点：
 
-<https://github.com/dreamobserver/BigFish-Council-/releases/tag/v0.1.1-rc11>
+<https://github.com/dreamobserver/BigFish-Council-/releases/tag/v0.1.1-rc12>
 
 | 附件 | 用途 |
 | --- | --- |
-| `bfc-src-v011rc11.zip` | rc11 完整源码树。解压即用，不需要 git |
+| `bfc-src-v011rc12.zip` | rc12 完整源码树。解压即用，不需要 git |
 | `SHA256SUMS.txt` | 上一条 zip 的 sha256，外加包内每个文件的逐行 sha256（可 sha256sum -c 校验） |
 > 每个附件的**文件数与 sha256 以 Release 页与本包内 `SHA256SUMS.txt` 为准**——
 > 写进 README 的固定值会在下一次重打包时失真，这里不再钉死。
@@ -259,6 +261,13 @@ BFC_BASE_URL=http://100.64.0.11:3096 BFC_TOKEN=<执行器 token> \
 | `build.ps1` | PyInstaller 打包脚本 |
 | `docs/DELIVERY-v0.1.1.md` | **本版交付说明：逐阶段的改动/测试/迁移/回滚/未完成** |
 | `docs/AUDIT-CODEX-v0.1.1-rc8.md` | **rc9 的起点：Codex 对 rc8 的第三方审计原文（六条意见，185 行）** |
+| `docs/FIX-MATRIX-v0.1.1-rc12.md` | **rc12 修复总表：五条审计意见逐条处置、代码位置、未验证项** |
+| `docs/TEST-REPORT-v0.1.1-rc12.md` | **rc12 测试报告：415 项逐文件统计、新增 23 项逐条、测试质检** |
+| `docs/DIFF-SUMMARY-v0.1.1-rc12.md` | **rc12 代码 Diff 摘要（含「看起来该改但没改」的理由）** |
+| `docs/DELIVERY-v0.1.1-rc12.md` | **rc12 交付说明：五条硬化、415 项证据、缺令牌这一缺口** |
+| `docs/MIGRATION-v0.1.1-rc12.md` | **rc12 迁移说明：schema 未变、四处语义变化、旧记录会被判「待核对」** |
+| `docs/ROLLBACK-v0.1.1-rc12.md` | **rc12 回滚说明与退化表** |
+| `docs/SECURITY-REVIEW-v0.1.1-rc12.md` | **rc12 安全复审：四条缺陷、残余风险 R-rc12-1..6、给审计者的三个问题** |
 | `docs/DELIVERY-v0.1.1-rc11.md` | **rc11 交付说明：Gemini Notebook 单向喂料、392 项证据、缺令牌这一缺口** |
 | `docs/FIX-MATRIX-v0.1.1-rc11.md` | **rc11 修复总表：5 个实现点 + 1 个缺口，逐条给代码位置与三次破坏性反向验证** |
 | `docs/DIFF-SUMMARY-v0.1.1-rc11.md` | **rc11 代码 Diff 摘要 + Google MCP 实测报文（initialize / 7 工具 / tools-call 401）** |
@@ -326,7 +335,7 @@ cd D:\BigFishCouncil\bigfish-council
 .\.venv\Scripts\python.exe -m unittest discover -s tests -t . -v
 ```
 
-**392 个用例**（v0.1.0 原有 21 项全部保留，逐版累加，无 skip / 无 expectedFailure）
+**415 个用例**（v0.1.0 原有 21 项全部保留，逐版累加，无 skip / 无 expectedFailure）
 
 | 文件 | 数量 | 覆盖 |
 | --- | --- | --- |
@@ -351,7 +360,7 @@ cd D:\BigFishCouncil\bigfish-council
 | `test_v011_rc9.py` | 15 | **rc9 新增**：未知审查身份失败关闭 10 + 注册入口同源 5 |
 | `test_v011_rc9_socket.py` | 8 | **rc9 新增**：真 uvicorn + 官方 SDK 客户端，协议协商 / 工具 schema / 完整闭环 / 幂等 / isError / 鉴权 / 越权 |
 | `test_v011_rc10.py` | 21 | 审查票版本漂移 6 + 真 GUI 旧页面投票 1 + 恢复失败态与 /health 三态 6 + 审批页饥饿 3 + 去重 3 |
-| `test_v011_rc11.py` | 25 | **rc11 新增**：工具白名单 4 + 脱敏 3 + 无副作用 2 + 幂等 4 + 凭据处理 4 + 上限 3 + 探测 2 + GUI 对话框 3 |
+| `test_v011_rc11.py` | 48 | **rc11 新增 25 项**：工具白名单 4 + 脱敏 3 + 无副作用 2 + 幂等 4 + 凭据处理 4 + 上限 3 + 探测 2 + GUI 对话框 3；**rc12 新增 23 项**：确认稿冻结 3 + 稳定指纹与跨秒重试 4 + 令牌类别自洽 5 + quota project 头 3 + 投递五态 6 + 线程信号守卫 2 |
 
 自检 16 项：
 
@@ -366,9 +375,9 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe tools\gui_smoke.py
 ```
 
-平台 A（Debian 12 / Python 3.11.2 / SQLite 3.40.1）**rc11 的 392 项全绿**（实测 `Ran 392 tests in 191.830s` + `OK (skipped=1)`，退出码 0）。
+平台 A（Debian 12 / Python 3.11.2 / SQLite 3.40.1）**rc12 的 415 项全绿**（实测 `Ran 415 tests in 162.904s` + `OK (skipped=1)`，退出码 0）。
 平台 B 由 GitHub Actions 的 `windows-latest` × Python 3.11 / 3.13 承担，每次推送都重跑；rc8 期第一次推 CI 就在 Windows 上暴露了两个真缺陷（cp1252 编码崩溃、时钟粒度误判），修完五个 job 全绿——这条通道是有效的。 rc10 期又是同一台机器抓出第三个：恢复失败后仍占着写者租约（RC10-FIX-1），修完第二轮 `Ran 367 tests in 180.301s` / `189.795s` 双双全绿。
-平台 C（公司机 Windows 11 / Python 3.14.6）rc8 之后未复跑，机器 Tailscale 离线。**rc11 的 392 项尚未跑 CI、也尚未在真机复跑。**
+平台 C（公司机 Windows 11 / Python 3.14.6）rc8 之后未复跑，机器 Tailscale 离线。**rc12 的 415 项尚未跑 CI、也尚未在真机复跑。**
 结果见 [AUDIT.md](AUDIT.md) §4 与 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 7. 安全边界（必读）
@@ -390,7 +399,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 2. **完整备份数据目录**（含 `secrets\ticket.key`）；
 3. 换代码；
 4. 首次启动自动迁移：schema 1 → 2 → 3 → 4，全部只 ADD COLUMN + 建表建索引，不重建表；
-5. 跑 `python -m unittest discover -s tests -t .`，期望 `Ran 392 tests` + `OK`。
+5. 跑 `python -m unittest discover -s tests -t .`，期望 `Ran 415 tests` + `OK`。
 
 **rc6 → rc7 没有 schema 变化**（SCHEMA_VERSION 仍 4、BACKUP_FORMAT_VERSION 仍 4）：
 rc6 只改行为，数据库不用迁移。新增的磁盘痕迹只有租约文件：

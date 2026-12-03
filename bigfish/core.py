@@ -23,8 +23,9 @@ from . import state as S
 from .backup import export_audit_bundle as _export_audit_bundle
 from .backup import export_bundle as _export_bundle
 from .db import Database, dumps, loads, now
-from .security import (derive_ticket, hash_token, new_token, request_fingerprint,
-                       sanitize, scrub, ticket_id_for)
+from .security import (derive_ticket, hash_token, new_token,
+                       request_fingerprint, sanitize, scrub, ticket_id_for,
+                       token_prefix_for_role)
 
 RISK_LEVELS = ("low", "medium", "high")
 MODELS = ("gpt", "gemini")
@@ -182,8 +183,7 @@ class Council:
                 raise CouncilError("审查身份的 model 只能是 gpt 或 gemini")
         else:
             model = None
-        prefix = {"executor": "bfc_ex_", "reviewer": "bfc_rv_", "admin": "bfc_ad_",
-                  "mobile": "bfc_mb_"}[role]
+        prefix = token_prefix_for_role(role)
         ex_id = role + "-" + uuid.uuid4().hex[:8]
         token = new_token(prefix)
         self.db.execute(
@@ -290,8 +290,7 @@ class Council:
             if row is None:
                 raise CouncilError("身份不存在")
             role = row["role"]
-            prefix = {"executor": "bfc_ex_", "reviewer": "bfc_rv_",
-                      "admin": "bfc_ad_"}.get(role, "bfc_ex_")
+            prefix = token_prefix_for_role(role)
             token = new_token(prefix)
             c.execute(
                 "UPDATE executors SET enabled=1, disabled_reason=NULL, token_hash=?,"
@@ -1406,8 +1405,6 @@ class Council:
             self.key = load_or_create_key(self.key_path)
         return result
 
-
-TICKET_PREFIX = "bfc_tk_"
 
 
 def assert_no_secrets(obj, path: str = "$") -> None:
