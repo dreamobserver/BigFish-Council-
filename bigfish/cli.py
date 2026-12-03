@@ -225,7 +225,7 @@ def _dispatch(a, s, db, council) -> int:
                     for k, v in sorted(recs.items())}})
         except NB.BridgeError as exc:
             print(f"错误: {exc}", file=sys.stderr)
-            return 2
+            return NB.exit_code_for_error(exc)
         return rc
     if a.cmd == "notebook-feed":
         from . import notebook_bridge as NB
@@ -244,7 +244,7 @@ def _dispatch(a, s, db, council) -> int:
                 rc = NB.exit_code_for(out)
         except NB.BridgeError as exc:
             print(f"错误: {exc}", file=sys.stderr)
-            return 2
+            return NB.exit_code_for_error(exc)
         return rc
     if a.cmd == "serve":
         from .server import BindError, serve
