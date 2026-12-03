@@ -412,6 +412,8 @@ class TaskPage(QWidget):
             d.force = True
         d.exec()
         if d.sent:
+            # 只有真的送达或确认跳过才刷新详情；失败/待核对就停在对话框里，
+            # 让人看清状态再决定（rc13 第 3 条：界面不许把失败说成已发送）。
             self.on_pick(self.list.currentItem(), None)
 
     def act(self, kind: str):
@@ -569,15 +571,23 @@ class NotebookFeedDialog(QDialog):
 
     def _on_done(self, out):
         self.sent = out
-        if isinstance(out, dict) and out.get("fed"):
+        if not isinstance(out, dict):
+            self.status.setText("结果不明：%r" % (out,))
+        elif out.get("failed"):
+            self.status.setText(
+                "失败（没有发出可用资料）：" + str(out.get("reason") or ""))
+        elif out.get("stale"):
+            self.status.setText("结果作废：" + str(out.get("reason") or ""))
+        elif out.get("needs_review"):
+            self.status.setText(
+                "待核对（不能当作已发送）：" + str(out.get("reason") or ""))
+        elif out.get("fed"):
             src = out.get("source") or {}
             self.status.setText("已发送：v%s · %s · 资料 %s"
                               % (out.get("version"), out.get("status_label"),
                                  src.get("name") or "（服务端未回名字，请到笔记本核对）"))
-        elif isinstance(out, dict):
-            self.status.setText("跳过：" + str(out.get("reason")))
         else:
-            self.status.setText("已发送")
+            self.status.setText("跳过：" + str(out.get("reason")))
         self.btn_send.setEnabled(True)
 
     def _on_failed(self, msg):

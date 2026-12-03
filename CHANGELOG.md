@@ -1,3 +1,40 @@
+## v0.1.1-rc13 — 2026-12-03　Notebook 外发「失败之后」的三条（不加功能）
+
+审计出处：用户对 rc12 的判定（m16504）——主流程可继续用，Notebook 外发不签收，问题集中在**投递失败之后**。本轮只补这三条，补完不加功能。
+
+### RC13-01「配置失败把人卡死」（严重）
+
+- rc12 `feed_confirmed()` 的顺序是**先占位、再读令牌**。没配令牌时一个字节都没发出去，库里却留下 `state=pending`，之后 `plan_feed()` 判 `needs_review`，普通发送被拦，只能 `--force`。
+- 令牌读取提到 `_reserve()` **之前**；`NotConfigured` / `AuthError` / `ToolNotAllowed` / `RemoteRejected` 记 `STATE_FAILED` + `definitive=True`（确定没建出东西，可直接重试）；5xx / 连接中断 / 解析失败仍记 `STATE_UNKNOWN`（可能已发出，必须人工核对）。
+- 理由：误报会消耗掉警告的价值。人一旦习惯「反正加 `--force`」，真正的「可能已发出」就挡不住了。
+
+### RC13-02「每次投递一个独立编号」（严重）
+
+- rc12 的去重键是 `(任务, 笔记本)` + 正文指纹，只挡「同稿双击」。同任务的两个**不同稿**可以同时在途，各建一份资料；晚到的旧结果还会覆盖新记录。
+- 新增 `DELIVERY_PREFIX = "dl-"`，`_reserve()` 返回 `(verdict, 旧记录, delivery_id)`；**只要存在 `pending` 记录就返回 `review`（不管同不同稿）**。
+- 新增 `_settle(council, tid, notebook, delivery_id, rec)`，编号不匹配直接 `return False`（旧 `_finish` 删除）。`feed_confirmed` 里 `fed = state in (SENT, READABLE) and applied`；被顶掉时返回 `stale=True` + 一句「期间有更新的投递，本次结果已作废」。
+- `confirm_source()`（`notebook-status --refresh`）同样只写自己那一次；复查期间有新投递占了位就丢弃结果并标 `stale`。
+- 旧记录（无 `delivery_id`）传进来空串，`if delivery_id` 为假 → 照旧写回，老数据不被锁死。
+
+### RC13-03「失败别显示已发送」（一般）
+
+- 新增 `RemoteRejected(BridgeError)`：HTTP 4xx（除 401/403）、JSON-RPC `error`、`tools/call` 的 `isError:true`。这类是「请求到了但远端拒绝，什么都没建出来」。
+- 空响应 / 没拿到资料名 → `STATE_UNKNOWN`（rc12 这里算成功）。
+- GUI `_on_done` 原来有 `else: 已发送` 兜底分支，改成五分支：失败 / 作废 / 待核对 / 已发送 / 跳过，兜底「结果不明」。
+- CLI 新增退出码：`EXIT_OK=0`、`EXIT_NEEDS_REVIEW=3`、`EXIT_FAILED=4`；`notebook-feed` 与 `notebook-status --refresh` 都按实际状态返回，不再一律 0。
+
+### 验证
+
+- 平台 A（Debian 12 / Python 3.11.2）：`Ran 430 tests in 172.860s` + `OK (skipped=1)`，退出码 0。测试 415 → 430（新增 15），rc12 的用例一条未删、未放宽。
+- `pyflakes bigfish/ tools/ tests/` 零输出；`py_compile` 三个改动文件通过。
+- 新增 `tests/test_v011_rc13.py` 15 例，三组各带一条反面对照（网络中断仍需 `--force`、同稿仍只发一次、跳过仍退出 0）。
+- 平台 B（Windows 真机）与 CI 本轮尚未复跑。
+
+### 仍未做
+
+- **真实 Google 令牌下的端到端投递**（连续第二轮缺口）。验收三条：远端变成可读 / 正文与预览一致 / 再发同稿不会多一份。
+- 平台 B 真机与 CI 双平台复跑；GUI 真窗口人工验收；exe 打包。
+
 ## v0.1.1-rc12 — 2026-12-03　rc11 外发通道第二轮硬化（GPT 审计五条）
 
 审计出处：`docs/AUDIT-CODEX-rc11-Gemini-Notebook.md`（审计对象提交 `6523422c`，发布 v0.1.1-rc11）。五条意见全部按原文修，没有一条被降级或跳过。

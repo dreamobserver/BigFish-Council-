@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 import time
+import uuid
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -76,6 +77,15 @@ class AuthError(BridgeError):
 
 class ToolNotAllowed(BridgeError):
     """请求了白名单之外的工具。"""
+
+
+class RemoteRejected(BridgeError):
+    """远端明确拒绝/报错：请求到了，但没有建出任何东西。
+
+    rc13 才拆出来。区分「明确失败」与「可能已经发出去了」是重试策略的基础：
+    鉴权被拒、白名单外、MCP 返回 error、isError=true、HTTP 4xx 都属于前者，
+    改完配置可以直接重试；只有网络中断 / 5xx / 响应解析失败才需要人工核对。
+    """
 
 
 # --------------------------------------------------------------- 脱敏
@@ -187,6 +197,11 @@ class McpTransport:
                 raise AuthError(
                     "Google 拒绝了凭据（HTTP %d）。令牌可能过期，请重新获取。"
                     % exc.code) from None
+            if 400 <= exc.code < 500:
+                # 4xx 是「服务端看懂了并拒绝」：没有建出任何东西。
+                raise RemoteRejected(
+                    "远端拒绝了请求（HTTP %d）：%s"
+                    % (exc.code, raw.strip()[:160])) from None
             raise BridgeError("HTTP %d" % exc.code) from None
         except urllib.error.URLError as exc:
             raise BridgeError("连不上 %s（%s）" % (self.endpoint, exc.reason)) from None
@@ -198,8 +213,9 @@ class McpTransport:
             raise BridgeError("服务端返回的不是 JSON（前 120 字符）：%r" % raw[:120]) from None
         err = payload.get("error")
         if err:
-            raise BridgeError("MCP 错误 %s：%s"
-                             % (err.get("code"), err.get("message") or ""))
+            # JSON-RPC 层的 error 表示这次调用被拒绝，不是「可能建了」。
+            raise RemoteRejected("MCP 错误 %s：%s"
+                                 % (err.get("code"), err.get("message") or ""))
         return payload.get("result") or {}
 
     def initialize(self) -> dict:
@@ -223,7 +239,7 @@ class McpTransport:
             self.initialize()
         res = self._post("tools/call", {"name": name, "arguments": arguments})
         if res.get("isError"):
-            raise BridgeError("远端工具报错：%s" % _text_of(res))
+            raise RemoteRejected("远端工具报错：%s" % _text_of(res))
         return res
 
 
@@ -406,6 +422,7 @@ def build_task_digest(council, tid: str) -> dict:
 # 指纹只由**正文**算，不含生成时间：跨秒重试才匹配得上同一份内容。
 META_KEY = "notebook_feed"           # rc11 旧格式：单键，每任务只留最新一条
 RECORD_PREFIX = "notebook_feed:"     # 新格式：(任务, 笔记本) 一行
+DELIVERY_PREFIX = "dl-"              # rc13：每次投递一个独立编号
 
 STATE_PENDING = "pending"    # 已占位，正在发（并发第二次看到这个就该停）
 STATE_SENT = "sent"          # 远端受理，但未必可读
@@ -506,7 +523,10 @@ def plan_feed(council, tid: str, notebook: str) -> dict:
     unchanged = False
     if same and last.get("state") in (STATE_SENT, STATE_READABLE):
         unchanged = True
-    elif same and last.get("state") in (STATE_PENDING, STATE_UNKNOWN):
+    elif last.get("state") == STATE_PENDING:
+        # 另一次投递还没结算：不管正文是否相同都先停，免得两份稿同时在途。
+        needs_review = True
+    elif same and last.get("state") == STATE_UNKNOWN:
         needs_review = True
     elif last and not last.get("state") and last.get("version") == digest["version"]:
         # 旧格式的 sha256 里混着生成时间，和当前指纹对不上。同一版本却对不上
@@ -514,15 +534,22 @@ def plan_feed(council, tid: str, notebook: str) -> dict:
         needs_review = True
     return dict(digest, notebook=notebook, last=last, unchanged=unchanged,
                 needs_review=needs_review,
+                busy=(last.get("state") == STATE_PENDING),
                 should_feed=(not unchanged) and (not needs_review),
                 status_label=describe_state(last))
 
 
 def _reserve(council, tid: str, notebook: str, sha: str, version: Any,
-             chars: int, force: bool) -> tuple[str, dict]:
+             chars: int, force: bool) -> tuple[str, dict, str]:
     """在**同一个写事务**里判断 + 占位，因此并发只有一方能继续往下走。
 
-    返回 (verdict, 旧记录)：ok=可以发 / skip=已喂过 / review=结果未知需核对。
+    返回 (verdict, 旧记录, 本次投递编号)：
+      ok      = 占位成功，可以发
+      skip    = 同稿已投递成功，不必再发
+      review  = 结果未知，或已有另一次投递在途，需人工核对（--force 可越过）
+
+    rc13：只要存在 pending 记录就拦（无论正文是否相同）。否则同一任务同一
+    笔记本的两个不同稿会同时在途，各建一份资料。
     """
     with council.db.tx() as c:
         row = c.execute("SELECT value FROM meta WHERE key=?",
@@ -530,26 +557,45 @@ def _reserve(council, tid: str, notebook: str, sha: str, version: Any,
         rec = _load_record(row["value"]) if row else {}
         same = bool(rec) and rec.get("sha256") == sha
         state = rec.get("state")
-        if same and not force:
-            if state in (STATE_SENT, STATE_READABLE):
-                return "skip", rec
-            if state in (STATE_PENDING, STATE_UNKNOWN):
-                return "review", rec
+        if not force:
+            if state == STATE_PENDING:
+                return "review", rec, ""
+            if same and state in (STATE_SENT, STATE_READABLE):
+                return "skip", rec, ""
+            if same and state == STATE_UNKNOWN:
+                return "review", rec, ""
+        did = DELIVERY_PREFIX + uuid.uuid4().hex[:12]
         placeholder = {
-            "at": time.time(), "state": STATE_PENDING, "sha256": sha,
-            "chars": chars, "version": version, "notebook": notebook,
+            "at": time.time(), "started_at": time.time(), "state": STATE_PENDING,
+            "sha256": sha, "chars": chars, "version": version,
+            "notebook": notebook, "delivery_id": did,
         }
         c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)",
                   (_record_key(tid, notebook),
                    json.dumps(placeholder, ensure_ascii=False, sort_keys=True)))
-        return "ok", rec
+        return "ok", rec, did
 
 
-def _finish(council, tid: str, notebook: str, rec: dict) -> None:
+def _settle(council, tid: str, notebook: str, delivery_id: str,
+            rec: dict | None) -> bool:
+    """写回结算结果，**只在自己那次占位还在位时**才写。
+
+    这就是 rc13 那条「给每次投递一个独立 ID」：晚回来的旧结果、旧状态查询
+    一律丢掉，不许覆盖更新的记录。返回 False 表示已被后一次投递顶掉。
+    """
     with council.db.tx() as c:
-        c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)",
-                  (_record_key(tid, notebook),
-                   json.dumps(rec, ensure_ascii=False, sort_keys=True)))
+        row = c.execute("SELECT value FROM meta WHERE key=?",
+                        (_record_key(tid, notebook),)).fetchone()
+        cur = _load_record(row["value"]) if row else {}
+        if delivery_id and cur.get("delivery_id") != delivery_id:
+            return False
+        if rec is None:
+            c.execute("DELETE FROM meta WHERE key=?", (_record_key(tid, notebook),))
+        else:
+            c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)",
+                      (_record_key(tid, notebook),
+                       json.dumps(rec, ensure_ascii=False, sort_keys=True)))
+        return True
 
 
 def feed_task(council, tid: str, notebook: str, transport: "McpTransport | None" = None,
@@ -582,6 +628,11 @@ def feed_confirmed(council, tid: str, notebook: str, markdown: str,
 
     GUI 与 CLI 都收口到这里：确认框里显示什么，发出去的就是什么。
     去重按 (任务, 笔记本, 正文指纹)，占位与判断在同一个写事务里完成。
+
+    rc13 三条语义：
+      * 令牌在占位之前就检查 —— 没配好不会留下「待核对」把同一稿卡死；
+      * 每次投递有独立 delivery_id，结算只写自己那一次；
+      * fed 只在远端确实受理时为真，明确失败 / 空响应一律不算「已发送」。
     """
     notebook = _check_notebook(notebook)
     if not isinstance(markdown, str) or not markdown.strip():
@@ -589,26 +640,33 @@ def feed_confirmed(council, tid: str, notebook: str, markdown: str,
     sha = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
     chars = len(markdown)
     injected = transport is not None
-    verdict, prev = _reserve(council, tid, notebook, sha, version, chars, force)
+    origin = "injected"
+    if not injected:
+        # 只有真正要发请求时才读令牌，而且必须读在占位之前。rc12 是先占位再读，
+        # 没配令牌时一个字都没发，却把这一稿记成 pending，补好配置后普通发送
+        # 仍被「待核对」拦住 —— 这是 rc13 第 1 条要修的坑。
+        token, origin = load_token()
+        transport = McpTransport(token, timeout=60.0)
+
+    verdict, prev, delivery_id = _reserve(council, tid, notebook, sha, version, chars, force)
     if verdict == "skip":
         return {"task_id": tid, "version": prev.get("version"), "fed": False,
                 "reason": "同版本同笔记本已喂过，指纹一致", "sha256": sha,
-                "notebook": notebook, "needs_review": False,
-                "status_label": describe_state(prev), "last": prev}
+                "notebook": notebook, "needs_review": False, "busy": False,
+                "status_label": describe_state(prev), "last": prev,
+                "delivery_id": prev.get("delivery_id") or ""}
     if verdict == "review":
+        pending = prev.get("state") == STATE_PENDING
         return {"task_id": tid, "version": prev.get("version"), "fed": False,
-                "reason": "上一次投递结果未知（远端可能已经建了资料），"
-                          "请先在笔记本里核对；确认没有再去 CLI 加 --force",
+                "reason": ("另一次投递还没有结算（正在发送，或上次进程中途退出）。"
+                           "先到笔记本里核对，确认没有再用 --force 重发"
+                           if pending else
+                           "上一次投递结果未知（远端可能已经建了资料），"
+                           "请先在笔记本里核对；确认没有再去 CLI 加 --force"),
                 "sha256": sha, "notebook": notebook, "needs_review": True,
+                "busy": pending,
                 "status_label": describe_state(prev), "last": prev}
 
-    if transport is None:
-        # 只有真正要发请求时才读令牌。调用方注入了 transport 就说明它自己负责
-        # 鉴权（测试、或未来的其他后端），这里不该再逼它配一个用不上的令牌。
-        token, origin = load_token()
-        transport = McpTransport(token, timeout=60.0)
-    else:
-        origin = "injected"
     title = SOURCE_TITLE.format(title=str(tid), version=version if version is not None else "?")
     try:
         result = transport.call("create_source", {
@@ -620,11 +678,18 @@ def feed_confirmed(council, tid: str, notebook: str, markdown: str,
             },
         })
     except BridgeError as exc:
-        # 远端到底建没建？不知道。留一条待核对记录，绝不自动重发。
-        rec = {"at": time.time(), "state": STATE_UNKNOWN, "sha256": sha,
-               "chars": chars, "version": version, "notebook": notebook,
-               "error": exc.__class__.__name__, "token_origin": origin}
-        _finish(council, tid, notebook, rec)
+        # 分清「确定没发出去」和「可能已经发出去了」：前者的正确反应是让人
+        # 改完配置直接重试，后者必须先把这一稿记成待核对、绝不自动重发。
+        definitive = isinstance(exc, (NotConfigured, AuthError, ToolNotAllowed,
+                                      RemoteRejected))
+        rec = {"at": time.time(), "delivery_id": delivery_id,
+               "state": STATE_FAILED if definitive else STATE_UNKNOWN,
+               "sha256": sha, "chars": chars, "version": version,
+               "notebook": notebook, "error": exc.__class__.__name__,
+               "detail": str(exc)[:300], "token_origin": origin,
+               "definitive": definitive}
+        rec["status_label"] = describe_state(rec)
+        _settle(council, tid, notebook, delivery_id, rec)
         raise
 
     source = _parse_source(result)
@@ -649,38 +714,55 @@ def feed_confirmed(council, tid: str, notebook: str, markdown: str,
                     state = STATE_FAILED
         except BridgeError:
             state = STATE_UNKNOWN
-    if not source.get("name"):
-        # 没拿到资源名就无从核对，按待核对记账而不是「成功」。
-        state = STATE_UNKNOWN if state != STATE_FAILED else state
+    if not source.get("name") and state != STATE_FAILED:
+        # 没拿到资源名就无从核对：按待核对记账，绝不报「已发送」。
+        state = STATE_UNKNOWN
     rec = {
-        "at": time.time(), "state": state, "sha256": sha,
-        "chars": chars, "scrubbed": scrubbed, "version": version,
+        "at": time.time(), "delivery_id": delivery_id, "state": state,
+        "sha256": sha, "chars": chars, "scrubbed": scrubbed, "version": version,
         "notebook": notebook, "source": source, "remote_state": remote_state,
         "status_label": describe_state({"state": state, "remote_state": remote_state}),
         "token_origin": origin, "fetched": transport.calls,
     }
-    _finish(council, tid, notebook, rec)
+    applied = _settle(council, tid, notebook, delivery_id, rec)
+    fed = state in (STATE_SENT, STATE_READABLE) and applied
+    out = {"task_id": tid, "version": version, "fed": fed,
+           "notebook": notebook, "source": source,
+           "chars": chars, "scrubbed": scrubbed, "sha256": sha,
+           "state": state, "remote_state": remote_state,
+           "status_label": rec["status_label"],
+           "failed": state == STATE_FAILED,
+           "needs_review": (state == STATE_UNKNOWN) or (not applied),
+           "applied": applied, "delivery_id": delivery_id,
+           "token_origin": origin, "fetched": transport.calls}
+    if not applied:
+        out["stale"] = True
+        out["reason"] = "期间有更新的投递，本次结果已作废（远端可能已建，请到笔记本核对）"
+    elif state == STATE_FAILED:
+        out["reason"] = "远端报告这份资料失败，没有可用内容"
+    elif state == STATE_UNKNOWN:
+        out["reason"] = "没有拿到资料名或远端状态，无法确认是否已建"
     if trace:
         council.db.audit("notebook_bridge", "notebook.feed", tid,
-                          "v%s %d 字符 指纹 %s %s"
-                          % (version, chars, sha[:12], state))
-    return {"task_id": tid, "version": version, "fed": True,
-            "notebook": notebook, "source": source,
-            "chars": chars, "scrubbed": scrubbed, "sha256": sha,
-            "state": state, "remote_state": remote_state,
-            "status_label": rec["status_label"],
-            "needs_review": state == STATE_UNKNOWN,
-            "token_origin": origin, "fetched": transport.calls}
+                          "v%s %d 字符 指纹 %s %s%s"
+                          % (version, chars, sha[:12], state,
+                             "" if applied else "（已被后一次投递覆盖）"))
+    return out
 
 
 def confirm_source(council, tid: str, notebook: str,
                    transport: "McpTransport | None" = None) -> dict:
-    """用 get_source 复查上一次投递到底可读了没有（CLI notebook-status --refresh）。"""
+    """用 get_source 复查上一次投递到底可读了没有（CLI notebook-status --refresh）。
+
+    rc13：复查只写回**它自己那一次投递**。复查期间如果有新投递占了位，
+    这次结果就丢弃并如实返回 applied=False —— 旧状态不许覆盖新记录。
+    """
     notebook = _check_notebook(notebook)
     rec = _record_get(council, tid, notebook)
     name = ((rec.get("source") or {}).get("name") or "").strip()
     if not name:
         raise BridgeError("本地没有记录到资料名，无法复查；请到笔记本里人工核对")
+    delivery_id = str(rec.get("delivery_id") or "")
     if transport is None:
         token, origin = load_token()
         transport = McpTransport(token, timeout=60.0)
@@ -693,13 +775,56 @@ def confirm_source(council, tid: str, notebook: str,
         state = STATE_READABLE
     elif remote == "FAILED":
         state = STATE_FAILED
+    elif not remote:
+        # 什么都没解析到：不能当成「还在处理」，更不能再算可读。
+        state = STATE_UNKNOWN
     src = dict(rec.get("source") or {})
     src.update(probe)
-    rec.update({"state": state, "remote_state": remote, "source": src,
-                "checked_at": time.time(), "token_origin": origin})
-    rec["status_label"] = describe_state(rec)
-    _finish(council, tid, notebook, rec)
-    return rec
+    updated = dict(rec)
+    updated.update({"state": state, "remote_state": remote, "source": src,
+                    "checked_at": time.time(), "token_origin": origin})
+    updated["status_label"] = describe_state(updated)
+    applied = _settle(council, tid, notebook, delivery_id, updated)
+    if not applied:
+        cur = _record_get(council, tid, notebook)
+        out = dict(cur)
+        out.update({"applied": False, "stale": True, "probe_state": state,
+                    "status_label": describe_state(cur)})
+        return out
+    return dict(updated, applied=True)
+
+
+# --------------------------------------------------------------- 退出码
+EXIT_OK = 0
+EXIT_NEEDS_REVIEW = 3
+EXIT_FAILED = 4
+
+
+def exit_code_for(out: dict) -> int:
+    """CLI 退出码跟着**实际投递状态**走，不能只看函数有没有返回。
+
+    rc13 第 3 条：远端明确失败或返回空结果时，之前仍然 fed=True、退出码 0，
+    脚本会以为发出去了。现在：明确失败 4，结果未知/在途 3，其余 0。
+    """
+    if not isinstance(out, dict):
+        return EXIT_OK
+    if out.get("failed") or out.get("state") == STATE_FAILED:
+        return EXIT_FAILED
+    if out.get("stale") or out.get("needs_review") or out.get("busy"):
+        return EXIT_NEEDS_REVIEW
+    return EXIT_OK
+
+
+def exit_code_for_record(rec: dict) -> int:
+    """按记录里的状态给退出码（notebook-status 用）。"""
+    if not isinstance(rec, dict):
+        return EXIT_OK
+    state = str(rec.get("state") or "")
+    if state == STATE_FAILED:
+        return EXIT_FAILED
+    if state == STATE_UNKNOWN:
+        return EXIT_NEEDS_REVIEW
+    return EXIT_OK
 
 
 def _parse_source(result: dict) -> dict:

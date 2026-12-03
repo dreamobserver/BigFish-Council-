@@ -204,12 +204,16 @@ def _dispatch(a, s, db, council) -> int:
         return 0
     if a.cmd == "notebook-status":
         from . import notebook_bridge as NB
+        rc = 0
         try:
             if a.refresh:
                 if not a.notebook:
                     print("错误: --refresh 必须同时给 --notebook", file=sys.stderr)
                     return 2
-                dump(NB.confirm_source(council, a.task_id, a.notebook))
+                rec = NB.confirm_source(council, a.task_id, a.notebook)
+                dump(rec)
+                # 复查本身失败/未知也要反映到退出码，不能一律 0。
+                rc = NB.exit_code_for_record(rec)
             elif a.notebook:
                 rec = NB.feed_status(council, a.task_id, a.notebook)
                 dump(dict(rec, status_label=NB.describe_state(rec))
@@ -222,9 +226,10 @@ def _dispatch(a, s, db, council) -> int:
         except NB.BridgeError as exc:
             print(f"错误: {exc}", file=sys.stderr)
             return 2
-        return 0
+        return rc
     if a.cmd == "notebook-feed":
         from . import notebook_bridge as NB
+        rc = 0
         try:
             if a.dry_run:
                 plan = NB.plan_feed(council, a.task_id, a.notebook)
@@ -232,12 +237,15 @@ def _dispatch(a, s, db, council) -> int:
                     else plan["text"][:4000] + "\n…（dry-run 只显示前 4000 字符）"
                 dump(plan)
             else:
-                dump(NB.feed_task(council, a.task_id, a.notebook,
-                                     force=a.force))
+                out = NB.feed_task(council, a.task_id, a.notebook,
+                                   force=a.force)
+                dump(out)
+                # 退出码按**实际投递状态**：明确失败 4 / 待核对 3 / 送达或跳过 0。
+                rc = NB.exit_code_for(out)
         except NB.BridgeError as exc:
             print(f"错误: {exc}", file=sys.stderr)
             return 2
-        return 0
+        return rc
     if a.cmd == "serve":
         from .server import BindError, serve
         try:
