@@ -2,6 +2,34 @@
 
 审计日期为 2026-12-03，发布提交为 `6523422cfb49b92fda74ac49a7aabbf0f6e49af0`。结论是可以预览和发送任务快照，Gemini 审查意见仍由人录入。第一次真实投递应以目标笔记本里可读的测试资料为验收结果。[发布记录](https://github.com/dreamobserver/BigFish-Council-/releases/tag/v0.1.1-rc11)
 
+## 你本人要做的事
+
+1. 现在，用个人 Google 账号登录一次 [Gemini Notebook](https://notebook.google.com/)，新建空笔记本「议事厅联调」。选定一个你有权使用的 Google Cloud 项目，记下项目 ID，并在该项目启用 [Gemini Notebook API](https://console.cloud.google.com/apis/library/notebook.googleapis.com)。项目 ID 和测试笔记本名称可以告诉大肥鱼。
+2. 等大肥鱼交付下列补丁和本机启动命令后，在运行议事厅的 Windows 上授权。同一台机器、同一 PowerShell 窗口、有 Google Cloud CLI 的前提下执行下方命令，再从该窗口启动修复版。浏览器授权请本人完成。令牌仅进入当前进程环境，聊天、截图和仓库都无需出现令牌。首测用的短期令牌约一小时有效。[官方本地授权流程](https://developers.google.com/notebook/docs/authentication) · [官方令牌说明](https://developers.google.com/notebook/docs/mcp)
+
+```powershell
+$env:BFC_NOTEBOOK_QUOTA_PROJECT = '替换为你的项目ID'
+gcloud auth application-default login --scopes="https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/notebook"
+if ($LASTEXITCODE -ne 0) { throw 'Google 授权未完成' }
+$env:BFC_NOTEBOOK_TOKEN = gcloud auth application-default print-access-token
+if ($LASTEXITCODE -ne 0 -or !$env:BFC_NOTEBOOK_TOKEN) { throw '获取短期令牌失败' }
+```
+
+`BFC_NOTEBOOK_QUOTA_PROJECT` 是下列补丁约定的新配置名。GUI 需要填写 `notebooks/{id}`。若页面只显示标题，可让大肥鱼在本机复用已允许的 `list_notebooks` 按测试本名查资源名。
+3. 在议事厅建一条无敏感信息的任务，正文写「联调标记：蓝鲸 42」。选择测试本、核对全文后发送。打开笔记本资料看见这句话，几秒后再发送同一任务，确认仍只有一份资料。把“可读、资料数、版本号”告诉大肥鱼即可。
+
+## 大肥鱼从这里开工
+
+直接读这五项，只打开列出的源码和现有测试。若某项已修，跑对应断言后跳过。沿用现有 Notebook 桥、数据库、Qt 对话框和测试替身；这次无需重写 MCP、接入新框架或另写一套发布文档。
+
+| 顺序 | 最小改动 | 完成条件 |
+| --- | --- | --- |
+| 1 | 在 `notebook_bridge.py` 复用 `plan_feed`，从正文移出生成时间。GUI 完整展示并冻结目标和已脱敏正文，CLI 与 GUI 共用同一发送函数。Qt 后台结果用信号更新界面。 | 打开确认框后修改任务，实际发送字节仍与确认稿一致。 |
+| 2 | 在 `security.py` 复用现有共享脱敏规则，补齐移动端令牌；签发和匹配复用前缀定义。 | 用无效占位数据验证每种自家令牌均被替换。 |
+| 3 | 按任务、笔记本和稳定指纹记录投递。在已有 SQLite 事务中原子登记发送中，事务外联网。保留旧成功记录；旧哈希含时间，无法可靠匹配时显示待核对。 | 跨秒重试、A→B→A、并发双击都通过；远端结果未知时提示核对，避免自动再建一份。 |
+| 4 | 复用 `McpTransport`，从可选的 `BFC_NOTEBOOK_QUOTA_PROJECT` 加入 ADC 项目请求头。优先解析 `structuredContent`，兼容已有文本格式，沿用 `get_source` 查询状态。 | PROCESSING 显示处理中，ACTIVE 显示可读，FAILED 显示失败。缺资料名或超时显示待核对。 |
+| 5 | 在 `tests/test_v011_rc11.py` 用现有 `FakeTransport` 补上述回归。开发时只跑相关用例，交付时跑一轮现有 CI。 | 回复提交号、测试结果、适用于用户机器的一条启动命令，以及需要用户授权的时点。真实投递由用户确认后进行。 |
+
 ## 使用者已有的能力
 
 | 入口 | rc11 的行为 |
