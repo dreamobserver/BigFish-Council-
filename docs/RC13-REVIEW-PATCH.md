@@ -154,6 +154,10 @@ export LD_LIBRARY_PATH=<GL 库目录> QT_QPA_PLATFORM=offscreen
 | rc11 + rc13 + rc13b + rc13c | `Ran 105 tests / OK` |
 | 全量 `unittest discover` | `Ran 472 tests in 163.862s / OK (skipped=1)`，exit 0 |
 | pyflakes | 见提交说明（本轮跑过，零输出） |
+| GitHub CI（run 47312811190，5 job） | 全 success：ubuntu py3.11/py3.13、windows py3.11/py3.13、边界自检 |
+| CI / windows-latest py3.11（job 144972194556） | `Ran 472 tests in 204.076s / OK (skipped=1)`，随后 selfcheck 16/16、gui_smoke 9/9 |
+
+本地那行 `163.862s` 是在 Linux 容器里跑的；上面的 204.076s 是 CI 的 Windows 跑分，两者都是 472 项、都只跳过 1 项（真联网探测 Google MCP）。
 
 ### 7.7 仍未做（不要当成已验证）
 
