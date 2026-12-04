@@ -275,8 +275,11 @@ class TestRetryClassification(Base):
             return t.call('create_source', {})
 
     def test_default_flags(self):
+        # PR #3 第 3 条：RemoteRejected 默认必须 fail-closed。否则以后新加的
+        # 4xx 分支什么也不传，就自动变成「可以重试」。
         self.assertFalse(NB.BridgeError('x').definitive)
-        self.assertTrue(NB.RemoteRejected('x').definitive)
+        self.assertFalse(NB.RemoteRejected('x').definitive)
+        self.assertTrue(NB.RemoteRejected('x', definitive=True).definitive)
         self.assertFalse(NB.RemoteRejected('x', definitive=False).definitive)
         self.assertTrue(NB.NotConfigured('x').definitive)
         self.assertFalse(NB.TransientError('x').definitive)
@@ -316,10 +319,12 @@ class TestRetryClassification(Base):
             self._post_with(body=raw)
         self.assertFalse(ctx.exception.definitive)
 
-    def test_iserror_invalid_argument_is_definitive(self):
+    def test_iserror_plain_text_is_ambiguous(self):
+        # PR #3 第 3 条：只有结构化错误码能证明「没执行」。只有一段文本
+        # （哪怕里面写了 INVALID_ARGUMENT）一律按 unknown 处理。
         with self.assertRaises(NB.RemoteRejected) as ctx:
             self._call_with('INVALID_ARGUMENT: mimeType is not supported')
-        self.assertTrue(ctx.exception.definitive)
+        self.assertFalse(ctx.exception.definitive)
 
     def test_iserror_internal_is_ambiguous(self):
         with self.assertRaises(NB.RemoteRejected) as ctx:
@@ -359,7 +364,9 @@ class TestExitCodes(Base):
         # 明确没生效 -> 2（改完能重试）；不确定有没有生效 -> 3（先核对）。
         self.assertEqual(NB.exit_code_for_error(NB.NotConfigured('没配令牌')), 2)
         self.assertEqual(NB.exit_code_for_error(NB.AuthError('401')), 2)
-        self.assertEqual(NB.exit_code_for_error(NB.RemoteRejected('400 参数错')), 2)
+        self.assertEqual(NB.exit_code_for_error(
+            NB.RemoteRejected('400 参数错', definitive=True)), 2)
+        self.assertEqual(NB.exit_code_for_error(NB.RemoteRejected('418 茶壶')), 3)
         self.assertEqual(NB.exit_code_for_error(NB.TransientError('读超时')), 3)
         self.assertEqual(NB.exit_code_for_error(TimeoutError('read timeout')), 3)
         self.assertEqual(

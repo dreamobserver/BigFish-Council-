@@ -1,7 +1,9 @@
 # rc13 复审补丁（派蒙三条边界，本地未发布）
 
-> 状态：**只在本地改了代码与测试，未 push、未打 tag、未发 Release、未部署、未读写任何凭据、未实投 Google。**
+> 状态：**未打 tag、未发 Release、未部署、未读写任何凭据、未实投 Google。**
 > 基线：v0.1.1-rc13（tag 指向 commit `1241550d`）。本补丁不升版本号、不加功能。
+>
+> 本文档记录两轮：第 1 轮（派蒙 rc13 复审三条边界，§1–§6）与第 2 轮（PR #3 复审三项 P1 + 两项 P2，§7）。**当前代码以 §7 为准**，§2.3 的分类表已按第 2 轮收紧后的语义改写。
 
 ## 1. 为什么有这一轮
 
@@ -41,12 +43,12 @@
 | 没配令牌 / 401 / 403 | `NotConfigured` / `AuthError` | True |
 | 工具不在白名单 | `ToolNotAllowed` | True |
 | HTTP 408 / 429 | `RemoteRejected(definitive=False)` | **False** |
-| 其余 4xx | `RemoteRejected` | True |
+| 其余 4xx（400/404/405/406/413/414/415/422 之外，如 418/409/410） | `RemoteRejected` | **False**（第 2 轮收紧） |
 | 5xx / 连接失败 / 解析失败 / 读超时 | `BridgeError` / `TransientError` | False |
 | JSON-RPC `error` -32700/-32600/-32601/-32602 | `RemoteRejected` | True（请求没进业务层） |
 | JSON-RPC `error` 其它（含 -32000） | `RemoteRejected` | False |
-| `isError` 文本含 INVALID_ARGUMENT/NOT_FOUND/PERMISSION_DENIED/UNAUTHENTICATED/FAILED_PRECONDITION | `RemoteRejected` | True |
-| `isError` 其它 | `RemoteRejected` | False |
+| `isError` + **结构化**错误码命中 INVALID_ARGUMENT/OUT_OF_RANGE/NOT_FOUND/PERMISSION_DENIED/UNAUTHENTICATED/FAILED_PRECONDITION/UNIMPLEMENTED | `RemoteRejected` | True |
+| `isError` 只有自由文本（哪怕写着 INVALID_ARGUMENT）或其它码 | `RemoteRejected` | False（第 2 轮收紧） |
 
 判据是「有没有证据表明请求根本没执行」，不是「返回码是不是 4xx」。
 
@@ -71,6 +73,7 @@
 | `TestUnexpectedException` | 5 | TimeoutError / IncompleteRead → unknown；晚到错误不覆盖新投递；探测超时 → unknown；探测超时不下调终态 |
 | `TestRetryClassification` | 9 | 默认 flag、408/429、400、500、-32602、-32000、isError 两种文本 |
 | `TestExitCodes` | 6 | pending→3；unknown/failed/stale；busy 不联网；异常分档；CLI 超时→3；CLI 未配置→2 |
+| `tests/test_v011_rc13c.py`（第 2 轮） | 18 | 见 §7.5 |
 
 跑法（Linux 需要 GL 库，否则 GUI 用例导入失败）：
 
@@ -93,4 +96,67 @@ export LD_LIBRARY_PATH=<GL 库目录> QT_QPA_PLATFORM=offscreen
 ## 6. 边界声明
 
 本轮没有改数据库 schema（仍 v4）、没有新增对外工具、没有改 MCP 工具集、没有动审批与执行票逻辑；
-改动只落在 `bigfish/notebook_bridge.py`、`bigfish/cli.py`、新增 `tests/test_v011_rc13b.py` 与本文件。
+第 1 轮改动落在 `bigfish/notebook_bridge.py`、`bigfish/cli.py`、`tests/test_v011_rc13b.py` 与本文件；
+第 2 轮改动落在 `bigfish/notebook_bridge.py`、新增 `tests/test_v011_rc13c.py`、`tests/test_v011_rc13b.py` 与 `tests/test_v011_rc13.py`（仅旧断言随规则收紧同步）与本文件。
+
+## 7. PR #3 复审（第二轮）：三项 P1 + 两项 P2
+
+派蒙复审第 1 轮补丁后，认可方向但指出三项 P1 仍未闭合。本轮按「宁可记 unknown，不要猜」的原则全部收紧。
+
+### 7.1 P1-1：不再靠错误文本判断「请求没执行」
+
+- `RemoteRejected.definitive` 的**默认值从 True 改为 False**（fail-closed）。以后新增的 4xx/工具错误分支什么都不传时，默认就是「可能已执行」。
+- 删除 `_PRE_EXEC_MARKERS` 与 `_definitive_tool_error(text)`：文本匹配无法区分「参数错」和「先写成功、后参数错」。
+- 新增 `_tool_error_code(result)`：只从 `structuredContent`，或**能解析成 JSON** 的 text 块里取 `error.code` / `error.status` / `code` / `status`（含 `source.error`）；`google.rpc.Code.INVALID_ARGUMENT` 会归一化成 `INVALID_ARGUMENT`。命中 `_TOOL_PRE_EXEC_CODES` 才允许 `definitive=True`。
+- HTTP 4xx：只有 `_HTTP_PRE_EXEC = {400, 404, 405, 406, 413, 414, 415, 422}` 显式 `definitive=True`；418/409/410 等默认 False；408/429 保持 False。
+
+### 7.2 P1-2：远端返回异常结构也要结算
+
+- `_text_of`：`content` 不是 list 时返回空串，不再抛 `TypeError`（`{'content': 5}` 这一类）。
+- `_parse_source`：只收字符串字段（`_str_fields`）；`state` 存在但不是字符串时打 `__bad_state__` 标记，上层判为结构异常。
+- 新增 `_interpret_result(result, transport, injected)`，把「解析 + 状态机 + PROCESSING 追查」收成一段；`feed_confirmed` 用 `try` 包住，任何异常都写 `STATE_UNKNOWN`（`error=UnparseableResult`，**保留 delivery_id**）后抛 `TransientError`。
+- `_post` 对非 dict 的 `result` 直接抛 `TransientError`：结构异常等于「不知道跑没跑」。
+- 结果：`{'content': 5}`、`state` 是 dict、`result` 是 list 都**不再留在 pending**，也不会自动重发；`plan_feed` 给 `needs_review=True`。
+
+### 7.3 P1-3：同一个 delivery_id 下的并发复查
+
+- `_settle`：编号相同且调用方传了 `base` 时，**再比较一次整条记录的指纹**；不同就返回 False。
+- 晚到的 `confirm_source` 拿到 False 后只回读当前记录并返回 `stale=True`，不覆盖新结论；退出码 3。
+
+### 7.4 P2 两项
+
+- `_reserve`：只要记录是 `STATE_UNKNOWN`，**不论正文是否相同**都返回 `review`，只能 `--force` 越过（换稿重发同样可能在远端多一份）。
+- `exit_code_for`：`stale` 先判 → 3，不再被 `failed` 抢成 4。
+
+### 7.5 第 2 轮测试（`tests/test_v011_rc13c.py`，18 项，离线）
+
+| 类 | 项数 | 覆盖 |
+| --- | --- | --- |
+| `TestErrorClassification` | 7 | 纯文本（即使写了 INVALID_ARGUMENT）不算证据；结构化 INVALID_ARGUMENT 算；INTERNAL 不算；`google.rpc.Code.X` 归一化；418 不算；白名单 415 算；`result` 非 dict → `TransientError` |
+| `TestMalformedResponseSettles` | 5 | `content` 非 list → unknown 且保留 delivery_id；不自动重发；`name` 非字符串不判 readable；`state` 非字符串按结构异常；空响应 unknown |
+| `TestConcurrentConfirm` | 3 | 同 ID 旧 base 写不进；探测超时不能覆盖并发写入的 readable；`stale` 时返回当前记录 |
+| `TestReserveAndExit` | 3 | unknown 阻止不同正文；`--force` 可越过；stale 退出码优先于 failed |
+
+同时把 4 条旧断言改到收紧后的语义（改的是被测规则本身，没有放宽断言）：
+
+| 文件 | 用例 | 变化 |
+| --- | --- | --- |
+| `tests/test_v011_rc13b.py` | `test_default_flags` | `RemoteRejected` 默认改为 False，另断言显式 True 仍生效 |
+| `tests/test_v011_rc13b.py` | 原 `test_iserror_invalid_argument_is_definitive` → `test_iserror_plain_text_is_ambiguous` | 纯文本不再算 definitive |
+| `tests/test_v011_rc13b.py` | `test_error_codes_split_by_uncertainty` | 只有显式 `definitive=True` 才是 2，默认 3 |
+| `tests/test_v011_rc13.py` | `test_remote_rejection_is_definitive` | 注入异常改为显式 `definitive=True`（模拟真正的分发前拒绝） |
+
+### 7.6 验证
+
+| 项 | 结果 |
+| --- | --- |
+| `tests.test_v011_rc13c` | `Ran 18 tests / OK` |
+| rc11 + rc13 + rc13b + rc13c | `Ran 105 tests / OK` |
+| 全量 `unittest discover` | `Ran 472 tests in 163.862s / OK (skipped=1)`，exit 0 |
+| pyflakes | 见提交说明（本轮跑过，零输出） |
+
+### 7.7 仍未做（不要当成已验证）
+
+1. 真实 Google 令牌端到端投递（本轮不读凭据、不实投）。
+2. Windows 真机与 CI 双平台（本轮只在本机 Linux 跑）。
+3. GUI 真窗口人工验收、exe 打包。
