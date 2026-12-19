@@ -156,7 +156,8 @@ class TestConfigFailureIsRetryable(Base):
         task = self.task()
         with self.assertRaises(NB.RemoteRejected):
             NB.feed_task(self.c, task["id"], NBOOK,
-                         transport=Tr(err=NB.RemoteRejected("远端拒绝了请求（HTTP 400）")))
+                         transport=Tr(err=NB.RemoteRejected(
+                             "远端在分发前就拒绝了请求（HTTP 400）", definitive=True)))
         rec = NB.feed_status(self.c, task["id"], NBOOK)
         self.assertEqual(rec["state"], NB.STATE_FAILED)
         self.assertTrue(NB.plan_feed(self.c, task["id"], NBOOK)["should_feed"])
