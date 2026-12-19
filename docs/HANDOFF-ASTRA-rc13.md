@@ -20,8 +20,8 @@ PR #3 是在 rc13 之上对「Gemini Notebook 外发通道（notebook_bridge）�
 | `main` | `1241550db5f3f25f066ffab3eb4e0ddb36882640`（= Release `v0.1.1-rc13`） |
 | PR #3 | https://github.com/dreamobserver/BigFish-Council-/pull/3 （draft / open / mergeable clean） |
 | PR #3 分支 | `review/rc13-notebook-delivery` |
-| PR #3 HEAD | `bde99e4f67224f5fbab5b7a2ea91623ff93cdd94` |
-| PR #3 改动量 | 7 files，+1310 / −110 |
+| PR #3 HEAD | `25b70a320881ad70dd7443b747b0f306670347f5` |
+| PR #3 改动量 | 8 files（含本交接文档），代码改动 7 files / +1310 / −110 |
 | Release rc13 | https://github.com/dreamobserver/BigFish-Council-/releases/tag/v0.1.1-rc13 |
 | 版本常量 | `bigfish/__init__.py:6` → `0.1.1-rc13` |
 | 工作目录（本地） | `<clone 目录>`（独立 clone，分支 `review/rc13-notebook-delivery`） |
@@ -32,8 +32,9 @@ PR #3 提交链（从旧到新）：
 2. `8b6a1ca` docs(audit): record Paimon's independent rc13 delivery review
 3. `bf383f1` fix(notebook): PR #3 复审三项 P1（未知一律 unknown / 异常响应必结算 / 并发复查 CAS）
 4. `bde99e4` docs(notebook): 回填 PR #3 的 CI 结果（472 项，Windows py3.11 204.076s）
+5. `25b70a3` docs(handoff): 写给 Astra 的 rc13/PR #3 交接文档
 
-PR #3 里改的文件：`bigfish/notebook_bridge.py`、`bigfish/cli.py`、`docs/AUDIT-PAIMON-RC13-DELIVERY.md`、`docs/RC13-REVIEW-PATCH.md`、`tests/test_v011_rc13.py`、`tests/test_v011_rc13b.py`、`tests/test_v011_rc13c.py`。
+PR #3 里改的文件：`bigfish/notebook_bridge.py`、`bigfish/cli.py`、`docs/AUDIT-PAIMON-RC13-DELIVERY.md`、`docs/RC13-REVIEW-PATCH.md`、`tests/test_v011_rc13.py`、`tests/test_v011_rc13b.py`、`tests/test_v011_rc13c.py`，以及本交接 `docs/HANDOFF-ASTRA-rc13.md`。
 
 工作区干净。`<主开发镜像>`（主开发镜像）有本地未提交改动，**不要在它上面开发**，用 `bfc-pr3` 或重新 clone。
 
@@ -186,7 +187,7 @@ LD_LIBRARY_PATH=<GL 库目录> QT_QPA_PLATFORM=offscreen \
 ```text
 仓库：https://github.com/dreamobserver/BigFish-Council-（public）
 先看草稿 PR #3：https://github.com/dreamobserver/BigFish-Council-/pull/3
-分支 review/rc13-notebook-delivery，HEAD bde99e4f67224f5fbab5b7a2ea91623ff93cdd94。
+分支 review/rc13-notebook-delivery，HEAD 25b70a320881ad70dd7443b747b0f306670347f5。
 
 这是 BigFish Council（多模型议事 → 人类审批 → DSH 执行器）。当前版本 0.1.1-rc13，472 项测试全绿。
 PR #3 是 Gemini Notebook 外发通道的复审修补：派蒙审计的三条 P1 + 两条 P2。请先读：
@@ -209,7 +210,7 @@ B) 找出还需修的 P1/P2 并带离线回归；C) 跑全量 472 项与 CI；D)
 
 | 问题 | 答案 |
 | --- | --- |
-| 现在最新代码在哪 | PR #3 分支 `review/rc13-notebook-delivery`，HEAD `bde99e4f` |
+| 现在最新代码在哪 | PR #3 分支 `review/rc13-notebook-delivery`，HEAD `25b70a32` |
 | 版本号 | 0.1.1-rc13（PR #3 未升版本） |
 | 全量测试 | 472 项，OK (skipped=1)，约 164s（Linux）/ 204s（CI Windows py3.11） |
 | schema | v4，rc13 没有迁移 |
