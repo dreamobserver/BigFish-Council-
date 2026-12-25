@@ -136,7 +136,8 @@ def main(argv: list[str] | None = None) -> int:
     nf.add_argument("--notebook", required=True,
                       help="形如 notebooks/abc123")
     nf.add_argument("--dry-run", action="store_true",
-                      help="只算快照与指纹，不联网、不写库")
+                      help="输出完整快照与指纹，不联网、不投递")
+    nf.add_argument("--expect-sha256", help="只发送与 --dry-run 预览指纹一致的稿件")
     nf.add_argument("--force", action="store_true",
                       help="上一次投递结果未知时仍然重发（先人工核对笔记本）")
     nfs = sub.add_parser("notebook-status")
@@ -216,10 +217,13 @@ def _dispatch(a, s, db, council) -> int:
                 rc = NB.exit_code_for_record(rec)
             elif a.notebook:
                 rec = NB.feed_status(council, a.task_id, a.notebook)
+                rc = NB.exit_code_for_record(rec)
                 dump(dict(rec, status_label=NB.describe_state(rec))
                      if rec else {"fed": False, "status_label": "未投递"})
             else:
                 recs = NB.feed_status(council, a.task_id)
+                codes = {NB.exit_code_for_record(rec) for rec in recs.values()}
+                rc = NB.EXIT_NEEDS_REVIEW if NB.EXIT_NEEDS_REVIEW in codes else max(codes, default=0)
                 dump({"task_id": a.task_id, "notebooks": {
                     k: dict(v, status_label=NB.describe_state(v))
                     for k, v in sorted(recs.items())}})
@@ -233,12 +237,10 @@ def _dispatch(a, s, db, council) -> int:
         try:
             if a.dry_run:
                 plan = NB.plan_feed(council, a.task_id, a.notebook)
-                plan["text"] = plan["text"] if len(plan["text"]) <= 4000 \
-                    else plan["text"][:4000] + "\n…（dry-run 只显示前 4000 字符）"
                 dump(plan)
             else:
                 out = NB.feed_task(council, a.task_id, a.notebook,
-                                   force=a.force)
+                                     force=a.force, expect_sha256=a.expect_sha256)
                 dump(out)
                 # 退出码按**实际投递状态**：明确失败 4 / 待核对 3 / 送达或跳过 0。
                 rc = NB.exit_code_for(out)

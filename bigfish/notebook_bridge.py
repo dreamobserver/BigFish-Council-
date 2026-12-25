@@ -6,8 +6,8 @@ Gemini Notebook 笔记本，好让 Gemini 网页版能直接读到上下文，�
 
 为什么把边界写死在这个文件里（而不是靠文档承诺）：
 
-1. **只写不读。** 官方 MCP 有 get_notebook / get_source / list_sources 三个读
-   工具，这个模块一个都不用它们的内容去做判断——读回来的东西不能变成票。
+1. **只核对投递状态。** get_source 的回执只用于匹配资料和确认状态，
+   不把远端正文当成票，也不写回任务。
 2. **不投票、不审批、不推进状态。** 票必须由人（GUI / CLI / MCP）录入。
    这条有测试直接钉住：feed 前后对比 tasks / reviews / approvals 行数必须一致。
 3. **工具白名单是硬编码常量。** 只允许 create_notebook 与 create_source，
@@ -23,6 +23,8 @@ Gemini Notebook 笔记本，好让 Gemini 网页版能直接读到上下文，�
 - 工具共 7 个：create_notebook / get_notebook / list_notebooks /
   update_notebook / create_source / get_source / list_sources；
 - 没有「让模型生成回答」的工具 —— 所以这里也做不出自动评审，只能喂料。
+
+2026-12-20 匿名复查另见 read_source_content / upload_source。本桥不开放这两项。
 """
 from __future__ import annotations
 
@@ -81,6 +83,12 @@ class BridgeError(RuntimeError):
 
 class NotConfigured(BridgeError):
     """没有配置 Google OAuth 访问令牌。请求根本没发出去。"""
+
+    definitive = True
+
+
+class PreviewChanged(BridgeError):
+    """预览与当前稿件不同，未开始投递。"""
 
     definitive = True
 
@@ -203,7 +211,8 @@ class McpTransport:
         return self._rid
 
     def _post(self, method: str, params: dict | None = None) -> dict:
-        body = json.dumps({"jsonrpc": "2.0", "id": self._next(),
+        request_id = self._next()
+        body = json.dumps({"jsonrpc": "2.0", "id": request_id,
                            "method": method, "params": params or {}},
                           ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(self.endpoint, data=body, method="POST")
@@ -222,10 +231,8 @@ class McpTransport:
                 raw = resp.read().decode("utf-8", "replace")
                 ctype = (resp.headers.get("Content-Type") or "").lower()
         except urllib.error.HTTPError as exc:
-            try:
-                raw = exc.read().decode('utf-8', 'replace')
-            except Exception:
-                raw = ''
+            # 服务端错误页可能回显凭据或稿件。只用状态码，不将响应体写进异常或 meta。
+            exc.close()
             if exc.code in (401, 403):
                 raise AuthError(
                     'Google 拒绝了凭据（HTTP %d）。令牌可能过期，请重新获取。'
@@ -234,43 +241,47 @@ class McpTransport:
                 # 408 = 网关等上游超时，429 = 限流：都可能发生在请求已被受理
                 # 之后。不能当成「没建」直接重试（rc13 复审第 3 条）。
                 raise RemoteRejected(
-                    '远端没有给出明确结果（HTTP %d）：%s'
-                    % (exc.code, raw.strip()[:160]), definitive=False) from None
+                    '远端没有给出明确结果（HTTP %d）' % exc.code) from None
             if exc.code in _HTTP_PRE_EXEC:
                 # 这几类 4xx 属于协议层/参数层拒绝，请求没有进入业务处理。
                 raise RemoteRejected(
-                    '远端在分发前就拒绝了请求（HTTP %d）：%s'
-                    % (exc.code, raw.strip()[:160]), definitive=True) from None
+                    '远端在分发前就拒绝了请求（HTTP %d）' % exc.code,
+                    definitive=True) from None
             if 400 <= exc.code < 500:
                 # 其余 4xx 不能当成「没建」：网关或中间层也可能在处理之后回 4xx。
                 raise RemoteRejected(
-                    '远端返回 4xx，但没有证据表明请求未执行（HTTP %d）：%s'
-                    % (exc.code, raw.strip()[:160]), definitive=False) from None
+                    '远端返回 4xx，无法确认请求是否执行（HTTP %d）' % exc.code) from None
             # 5xx：服务端可能在执行到一半时失败，按「不明」处理。
             raise BridgeError('HTTP %d' % exc.code) from None
         except urllib.error.URLError as exc:
-            raise BridgeError('连不上 %s（%s）' % (self.endpoint, exc.reason)) from None
+            raise BridgeError('连接失败（%s）' % type(exc.reason).__name__) from None
         except Exception as exc:
             # 读超时、连接被重置、响应截断（IncompleteRead）都不继承 URLError，
             # 不接住就会绕过结算、把记录永远留在 pending（rc13 复审第 2 条）。
             raise TransientError(
-                '请求结果不明（%s：%s）' % (exc.__class__.__name__, str(exc)[:160])
+                '请求结果不明（%s）' % type(exc).__name__
             ) from None
         if "text/event-stream" in ctype:
             raw = _parse_sse(raw)
         try:
             payload = json.loads(raw)
         except ValueError:
-            raise BridgeError("服务端返回的不是 JSON（前 120 字符）：%r" % raw[:120]) from None
-        err = payload.get('error')
-        if err:
+            raise TransientError("服务端返回的不是 JSON") from None
+        if (not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0"
+                or type(payload.get("id")) is not int or payload["id"] != request_id
+                or ("error" in payload) == ("result" in payload)):
+            raise TransientError("无法将 JSON-RPC 回执与本次请求对应")
+        if 'error' in payload:
+            err = payload['error']
+            if not isinstance(err, dict) or type(err.get('code')) is not int:
+                raise TransientError("无法识别的 JSON-RPC 错误")
             code = err.get('code')
             # 协议层错误（解析失败 / 非法请求 / 方法不存在 / 参数不合法）在分发
             # 前就被拒了，可以判定没执行。其余（含 -32000 服务端内部错误）可能
             # 是执行到一半失败，按「不明」处理（rc13 复审第 3 条）。
             pre_exec = code in (-32700, -32600, -32601, -32602)
             raise RemoteRejected(
-                'MCP 错误 %s：%s' % (code, err.get('message') or ''),
+                'MCP 错误 %d' % code,
                 definitive=pre_exec)
         result = payload.get('result')
         if result is None:
@@ -301,31 +312,36 @@ class McpTransport:
         if not self._ready:
             self.initialize()
         res = self._post("tools/call", {"name": name, "arguments": arguments})
-        if isinstance(res, dict) and res.get('isError'):
-            text = _text_of(res)
+        if not isinstance(res.get('isError', False), bool):
+            raise TransientError("工具回执的 isError 字段格式异常")
+        if res.get('isError'):
             # 只有**结构化错误码**能证明「分发前就拒了」。rc13 复审第 3 条：
             # 不能再靠自由文本里出现过某个词来判断 —— 复合报错（先超时后参数
             # 错误）会被误判成可重试。
             code = _tool_error_code(res)
             raise RemoteRejected(
-                '远端工具报错（%s）：%s' % (code or '无错误码', text),
+                '远端工具报错（%s）' % (code if code in _TOOL_PRE_EXEC_CODES else '结果不明确'),
                 definitive=code in _TOOL_PRE_EXEC_CODES)
         return res
 
 
-def _text_of(result: dict) -> str:
-    if not isinstance(result, dict):
-        return ''
-    content = result.get('content')
-    if not isinstance(content, list):
-        # 结构异常不要抛：调用方按「没解析到」处理，比让异常逃出去丢下一份
-        # pending 记录安全（PR #3 复审第 2 条）。
-        return ''
-    parts = []
-    for blk in content:
-        if isinstance(blk, dict) and blk.get('type') == 'text':
-            parts.append(str(blk.get('text') or ''))
-    return ''.join(parts).strip()
+def _result_objects(result: dict):
+    """按优先级读结构化结果和各个 JSON 文本块，不拼接不同的回执。"""
+    content = result.get("content", [])
+    structured = result.get("structuredContent", {})
+    if not isinstance(content, list) or not isinstance(structured, dict):
+        return
+    if structured:
+        yield structured
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            continue
+        try:
+            obj = json.loads(block.get("text"))
+        except (TypeError, ValueError):
+            continue
+        if isinstance(obj, dict):
+            yield obj
 
 
 # 只有这些 4xx 能证明请求在分发前就被拒了；其余 4xx 一律按「可能已执行」。
@@ -342,7 +358,9 @@ def _codes_in(obj):
     """列出可能承载错误码的字段（只认结构化 JSON，不认自由文本）。"""
     if not isinstance(obj, dict):
         return
-    for holder in (obj.get('error'), obj.get('source')):
+    source = obj.get('source')
+    for holder in (obj.get('error'), source,
+                   source.get('error') if isinstance(source, dict) else None):
         if isinstance(holder, dict):
             yield holder.get('code')
             yield holder.get('status')
@@ -357,7 +375,7 @@ def _norm_code(value) -> str:
     if not text:
         return ''
     # google.rpc.Code.INVALID_ARGUMENT -> INVALID_ARGUMENT
-    return text.rsplit('.', 1)[-1]
+    return text.removeprefix("GOOGLE.RPC.CODE.")
 
 
 def _tool_error_code(result: dict) -> str:
@@ -369,22 +387,13 @@ def _tool_error_code(result: dict) -> str:
     """
     if not isinstance(result, dict):
         return ''
-    for holder in (result.get('structuredContent'), result):
-        for code in _codes_in(holder):
-            norm = _norm_code(code)
-            if norm:
-                return norm
-    raw = _text_of(result)
-    if raw:
-        try:
-            payload = json.loads(raw)
-        except ValueError:
-            payload = None
-        for code in _codes_in(payload):
-            norm = _norm_code(code)
-            if norm:
-                return norm
-    return ''
+    codes = set()
+    for holder in _result_objects(result):
+        source = holder.get("source")
+        if holder.get("name") or (isinstance(source, dict) and source.get("name")):
+            return ''  # 同时返回资料名，不能证明写入未执行。
+        codes.update(_norm_code(code) for code in _codes_in(holder) if code is not None)
+    return codes.pop() if len(codes) == 1 else ''
 
 
 # --------------------------------------------------------------- 快照生成
@@ -592,7 +601,14 @@ def _load_record(blob: Any) -> dict:
 def _record_get(council, tid: str, notebook: str) -> dict:
     row = council.db.one("SELECT value FROM meta WHERE key=?",
                          (_record_key(tid, notebook),))
-    return _load_record(row["value"]) if row else {}
+    if row is None:
+        return {}
+    return _delivery_record(row["value"])
+
+
+def _delivery_record(blob: Any) -> dict:
+    """有记录却无法解析时保留去重屏障。"""
+    return _load_record(blob) or {"state": STATE_UNKNOWN, "error": "InvalidRecord"}
 
 
 def _legacy_record(council, tid: str, notebook: str) -> dict:
@@ -603,7 +619,7 @@ def _legacy_record(council, tid: str, notebook: str) -> dict:
     rec = (_load_record(row["value"]) or {}).get(tid)
     if not isinstance(rec, dict) or rec.get("notebook") != notebook:
         return {}
-    return dict(rec)
+    return dict(rec, state=STATE_UNKNOWN, legacy=True)
 
 
 def feed_status(council, tid: str, notebook: str | None = None) -> dict:
@@ -613,24 +629,34 @@ def feed_status(council, tid: str, notebook: str | None = None) -> dict:
         if rec:
             return rec
         return _legacy_record(council, tid, notebook)
+    prefix = RECORD_PREFIX + str(tid) + ":"
     rows = council.db.query(
-        "SELECT key, value FROM meta WHERE key LIKE ? ORDER BY key",
-        (RECORD_PREFIX + str(tid) + ":%",))
+        "SELECT key, value FROM meta WHERE substr(key,1,?)=? ORDER BY key",
+        (len(prefix), prefix))
     out = {}
     for r in rows:
-        out[r["key"][len(RECORD_PREFIX):]] = _load_record(r["value"])
+        out[r["key"][len(RECORD_PREFIX):]] = _delivery_record(r["value"])
     legacy = council.db.one("SELECT value FROM meta WHERE key=?", (META_KEY,))
     if legacy:
         rec = (_load_record(legacy["value"]) or {}).get(tid)
-        if isinstance(rec, dict) and rec.get("notebook"):
-            out.setdefault(rec["notebook"], rec)
+        if isinstance(rec, dict) and isinstance(rec.get("notebook"), str) and rec["notebook"]:
+            out.setdefault(str(tid) + ":" + rec["notebook"],
+                           dict(rec, state=STATE_UNKNOWN, legacy=True))
     return out
 
 
 def describe_state(rec: dict) -> str:
-    """给人看的一句话状态。远端状态优先于本地记录。"""
+    """只有对应本次投递的有效回执才能显示为成功。"""
     if not rec:
         return "未投递"
+    if rec.get("legacy"):
+        return "待核对（旧版记录，无法确认正文）"
+    if rec.get("probe_error"):
+        if rec.get("state") in (STATE_READABLE, STATE_FAILED):
+            return "复查失败，待核对。上次确认：" + STATE_LABELS[rec["state"]]
+        return "复查失败，待核对"
+    if rec.get("state") == STATE_UNKNOWN:
+        return "待核对（无法确认远端资料状态）"
     remote = str(rec.get("remote_state") or "").upper()
     if remote in REMOTE_STATE_LABELS:
         return "%s（远端 %s）" % (REMOTE_STATE_LABELS[remote], remote)
@@ -642,67 +668,60 @@ SOURCE_TITLE = "大肥鱼议事厅 · {title} · v{version}"
 
 def _check_notebook(notebook: str) -> str:
     notebook = (notebook or "").strip()
-    if not notebook.startswith("notebooks/") or len(notebook) < 12:
+    suffix = notebook.removeprefix("notebooks/")
+    if (suffix == notebook or suffix in ("", ".", "..")
+            or any(c.isspace() or c in "/?#\\" for c in suffix)):
         raise BridgeError("笔记本名要写成 notebooks/{id}，当前是 %r" % notebook)
     return notebook
+
+
+def _decision(last: dict, sha: str) -> str:
+    """预览与事务内占位共用。旧版、损坏和未决记录都不能当作首次投递。"""
+    if not last:
+        return "ok"
+    state = last.get("state")
+    if last.get("probe_error") or state not in (STATE_SENT, STATE_READABLE, STATE_FAILED):
+        return "review"
+    if state in (STATE_SENT, STATE_READABLE) and last.get("sha256") == sha:
+        return "skip"
+    return "ok"
 
 
 def plan_feed(council, tid: str, notebook: str) -> dict:
     """算出「该不该喂」，**不联网**。dry-run 与真发共用这一套判断。"""
     digest = build_task_digest(council, tid)
-    notebook = (notebook or "").strip()
-    rec = _record_get(council, tid, notebook)
-    legacy = {} if rec else _legacy_record(council, tid, notebook)
-    last = rec or legacy
-    same = bool(last) and last.get("sha256") == digest["sha256"]
-    needs_review = False
-    unchanged = False
-    if same and last.get("state") in (STATE_SENT, STATE_READABLE):
-        unchanged = True
-    elif last.get("state") == STATE_PENDING:
-        # 另一次投递还没结算：不管正文是否相同都先停，免得两份稿同时在途。
-        needs_review = True
-    elif same and last.get("state") == STATE_UNKNOWN:
-        needs_review = True
-    elif last and not last.get("state") and last.get("version") == digest["version"]:
-        # 旧格式的 sha256 里混着生成时间，和当前指纹对不上。同一版本却对不上
-        # 时无法判断是不是同一份内容 —— 交给人核对，不自动再建一份。
-        needs_review = True
-    return dict(digest, notebook=notebook, last=last, unchanged=unchanged,
-                needs_review=needs_review,
+    notebook = _check_notebook(notebook)
+    last = feed_status(council, tid, notebook)
+    decision = _decision(last, digest["sha256"])
+    return dict(digest, notebook=notebook, last=last, unchanged=decision == "skip",
+                needs_review=decision == "review",
                 busy=(last.get("state") == STATE_PENDING),
-                should_feed=(not unchanged) and (not needs_review),
+                should_feed=decision == "ok",
                 status_label=describe_state(last))
 
 
 def _reserve(council, tid: str, notebook: str, sha: str, version: Any,
-             chars: int, force: bool) -> tuple[str, dict, str]:
+             chars: int, force: bool, force_base: dict | None = None) -> tuple[str, dict, str]:
     """在**同一个写事务**里判断 + 占位，因此并发只有一方能继续往下走。
 
     返回 (verdict, 旧记录, 本次投递编号)：
       ok      = 占位成功，可以发
       skip    = 同稿已投递成功，不必再发
       review  = 结果未知，或已有另一次投递在途，需人工核对（--force 可越过）
+      stale   = 人工确认时看到的记录已变化，不沿用旧授权
 
     rc13：只要存在 pending 记录就拦（无论正文是否相同）。否则同一任务同一
     笔记本的两个不同稿会同时在途，各建一份资料。PR #3 复审 P2：unknown
     记录同样一律拦（换稿也不行），必须先人工核对再 --force。
     """
     with council.db.tx() as c:
-        row = c.execute("SELECT value FROM meta WHERE key=?",
-                        (_record_key(tid, notebook),)).fetchone()
-        rec = _load_record(row["value"]) if row else {}
-        same = bool(rec) and rec.get("sha256") == sha
-        state = rec.get("state")
-        if not force:
-            if state == STATE_PENDING:
-                return "review", rec, ""
-            if same and state in (STATE_SENT, STATE_READABLE):
-                return "skip", rec, ""
-            if state == STATE_UNKNOWN:
-                # 上次结果不明时，换正文也不能直接覆盖：新稿同样可能在远端
-                # 多出一份。必须人工核对后加 --force（PR #3 复审 P2）。
-                return "review", rec, ""
+        rec = feed_status(council, tid, notebook)
+        if (force and force_base is not None
+                and _record_fingerprint(rec) != _record_fingerprint(force_base)):
+            return "stale", rec, ""
+        decision = _decision(rec, sha)
+        if not force and decision != "ok":
+            return decision, rec, ""
         did = DELIVERY_PREFIX + uuid.uuid4().hex[:12]
         placeholder = {
             "at": time.time(), "started_at": time.time(), "state": STATE_PENDING,
@@ -759,7 +778,7 @@ def _settle(council, tid: str, notebook: str, delivery_id: str,
 
 
 def feed_task(council, tid: str, notebook: str, transport: "McpTransport | None" = None,
-              trace: bool = True, force: bool = False) -> dict:
+              trace: bool = True, force: bool = False, expect_sha256: str | None = None) -> dict:
     """按库里当前内容生成快照并发送（CLI 路径）。
 
     GUI 不走这里：GUI 在确认框里冻结正文后调 feed_confirmed()，保证
@@ -767,6 +786,8 @@ def feed_task(council, tid: str, notebook: str, transport: "McpTransport | None"
     """
     notebook = _check_notebook(notebook)
     plan = plan_feed(council, tid, notebook)
+    if expect_sha256 is not None and expect_sha256.strip().lower() != plan["sha256"]:
+        raise PreviewChanged("当前稿件与预览指纹不一致，未发送。请重新运行 --dry-run 核对全文。")
     if not plan["should_feed"] and not force:
         return {"task_id": tid, "version": plan["version"], "fed": False,
                 "reason": ("同版本同笔记本已喂过，指纹一致"
@@ -778,13 +799,14 @@ def feed_task(council, tid: str, notebook: str, transport: "McpTransport | None"
                 "status_label": plan["status_label"], "last": plan["last"]}
     return feed_confirmed(council, tid, notebook, plan["text"],
                           version=plan["version"], transport=transport,
-                          trace=trace, force=force, scrubbed=plan["scrubbed"])
+                          trace=trace, force=force, scrubbed=plan["scrubbed"],
+                          force_base=plan["last"] if force else None)
 
 
 def feed_confirmed(council, tid: str, notebook: str, markdown: str,
                    version: Any = None, transport: "McpTransport | None" = None,
                    trace: bool = True, force: bool = False,
-                   scrubbed: int | None = None) -> dict:
+                   scrubbed: int | None = None, force_base: dict | None = None) -> dict:
     """发送**调用方已确认过的那串正文**，不再回头读数据库。
 
     GUI 与 CLI 都收口到这里：确认框里显示什么，发出去的就是什么。
@@ -809,7 +831,12 @@ def feed_confirmed(council, tid: str, notebook: str, markdown: str,
         token, origin = load_token()
         transport = McpTransport(token, timeout=60.0)
 
-    verdict, prev, delivery_id = _reserve(council, tid, notebook, sha, version, chars, force)
+    verdict, prev, delivery_id = _reserve(council, tid, notebook, sha, version, chars,
+                                          force, force_base)
+    if verdict == "stale":
+        return {"task_id": tid, "notebook": notebook, "fed": False, "stale": True,
+                "needs_review": True, "last": prev, "sha256": sha,
+                "reason": "确认后投递记录已变化，未发送。请重新核对。"}
     if verdict == "skip":
         return {"task_id": tid, "version": prev.get("version"), "fed": False,
                 "reason": "同版本同笔记本已喂过，指纹一致", "sha256": sha,
@@ -843,23 +870,24 @@ def feed_confirmed(council, tid: str, notebook: str, markdown: str,
         # 改完配置直接重试，后者必须先把这一稿记成待核对、绝不自动重发。
         # 异常自带 definitive 判定；非 BridgeError（读超时、断连、响应截断）
         # 一律按「不明」处理，并转成 BridgeError 交给上层（rc13 复审第 2 条）。
-        definitive = bool(getattr(exc, 'definitive', False))
+        definitive = isinstance(exc, BridgeError) and exc.definitive is True
         rec = {'at': time.time(), 'delivery_id': delivery_id,
                'state': STATE_FAILED if definitive else STATE_UNKNOWN,
                'sha256': sha, 'chars': chars, 'version': version,
                'notebook': notebook, 'error': exc.__class__.__name__,
-               'detail': str(exc)[:300], 'token_origin': origin,
+               'token_origin': origin,
                'definitive': definitive}
         rec['status_label'] = describe_state(rec)
-        _settle(council, tid, notebook, delivery_id, rec)
+        if not _settle(council, tid, notebook, delivery_id, rec):
+            raise TransientError("本次错误已过时，请先核对最新投递记录") from None
         if isinstance(exc, BridgeError):
             raise
         raise TransientError(
-            '发送过程中出现未预期错误（%s），远端可能已建资料，请先核对：%s'
-            % (exc.__class__.__name__, str(exc)[:160])) from None
+            '发送过程中出现未预期错误（%s），远端可能已建资料，请先核对'
+            % type(exc).__name__) from None
 
     try:
-        source, remote_state, state = _interpret_result(result, transport, injected)
+        source, remote_state, state = _interpret_result(result, transport, injected, notebook)
     except Exception as exc:
         # 响应结构异常时**也要结算**：不能解析就说明不知道远端建没建，记
         # unknown、保留本次尝试编号，并且绝不自动重发（PR #3 第 2 条）。
@@ -867,7 +895,7 @@ def feed_confirmed(council, tid: str, notebook: str, markdown: str,
                "state": STATE_UNKNOWN, "sha256": sha, "chars": chars,
                "version": version, "notebook": notebook,
                "error": "UnparseableResult",
-               "detail": "%s: %s" % (exc.__class__.__name__, str(exc)[:200]),
+               "detail": type(exc).__name__,
                "token_origin": origin, "definitive": False}
         rec["status_label"] = describe_state(rec)
         _settle(council, tid, notebook, delivery_id, rec)
@@ -898,7 +926,7 @@ def feed_confirmed(council, tid: str, notebook: str, markdown: str,
     elif state == STATE_FAILED:
         out["reason"] = "远端报告这份资料失败，没有可用内容"
     elif state == STATE_UNKNOWN:
-        out["reason"] = "没有拿到资料名或远端状态，无法确认是否已建"
+        out["reason"] = "无法确认目标资料及其状态，请先核对笔记本"
     if trace:
         council.db.audit("notebook_bridge", "notebook.feed", tid,
                           "v%s %d 字符 指纹 %s %s%s"
@@ -907,7 +935,26 @@ def feed_confirmed(council, tid: str, notebook: str, markdown: str,
     return out
 
 
-def _interpret_result(result: dict, transport, injected: bool) -> tuple:
+_REMOTE_STATES = {"PROCESSING": STATE_SENT, "ACTIVE": STATE_READABLE,
+                  "FAILED": STATE_FAILED}
+
+
+def _in_notebook(name: str, notebook: str) -> bool:
+    prefix = notebook + "/sources/"
+    suffix = name.removeprefix(prefix)
+    return (name.startswith(prefix) and suffix not in ("", ".", "..")
+            and not any(c.isspace() or c in "/?#\\" for c in suffix))
+
+
+def _probe_source(transport, name: str) -> dict:
+    """只接受被查询资料本身的回执，绝不拿另一份资料的状态或名字覆盖它。"""
+    probe = _parse_source(transport.call("get_source", {"name": name}))
+    if probe.get("name") != name or _state_str(probe.get("state")) not in _REMOTE_STATES:
+        raise TransientError("复查回执缺少匹配的资料名或可识别的状态")
+    return probe
+
+
+def _interpret_result(result: dict, transport, injected: bool, notebook: str) -> tuple:
     """把 tools/call 的响应翻译成 (source, 远端状态, 本地状态)。
 
     任何形状异常都在这里冒泡，由调用方统一收口成 unknown；绝不能因为解析
@@ -917,31 +964,18 @@ def _interpret_result(result: dict, transport, injected: bool) -> tuple:
     if source.pop("__bad_state__", False):
         raise ValueError("远端返回的 state 不是字符串")
     remote_state = _state_str(source.get("state"))
-    state = STATE_SENT
-    if remote_state == "FAILED":
-        state = STATE_FAILED
-    elif remote_state == "ACTIVE":
-        state = STATE_READABLE
+    if not _in_notebook(source.get("name", ""), notebook):
+        return {}, "", STATE_UNKNOWN
     # 只解析到「已受理」不够：官方资料还有 PROCESSING/ACTIVE/FAILED，
     # 受理不等于可读。用 get_source 追一次（注入 transport 时由调用方决定，
     # 免得测试里的假 transport 被额外调用）。
-    if (not injected) and remote_state == "PROCESSING" and source.get("name"):
+    if not injected and remote_state == "PROCESSING":
         try:
-            probe = _parse_source(transport.call("get_source", {"name": source["name"]}))
-            if probe.get("state"):
-                remote_state = _state_str(probe["state"])
-                source.update(probe)
-                if remote_state == "ACTIVE":
-                    state = STATE_READABLE
-                elif remote_state == "FAILED":
-                    state = STATE_FAILED
+            source.update(_probe_source(transport, source["name"]))
+            remote_state = _state_str(source["state"])
         except Exception:
-            # 状态探测失败（含超时 / 断连）同样不能算「已受理」。
-            state = STATE_UNKNOWN
-    if not source.get("name") and state != STATE_FAILED:
-        # 没拿到资源名就无从核对：按待核对记账，绝不报「已发送」。
-        state = STATE_UNKNOWN
-    return source, remote_state, state
+            return source, "", STATE_UNKNOWN
+    return source, remote_state, _REMOTE_STATES.get(remote_state, STATE_UNKNOWN)
 
 
 def confirm_source(council, tid: str, notebook: str,
@@ -956,9 +990,10 @@ def confirm_source(council, tid: str, notebook: str,
     """
     notebook = _check_notebook(notebook)
     rec = _record_get(council, tid, notebook)
-    name = ((rec.get('source') or {}).get('name') or '').strip()
-    if not name:
-        raise BridgeError('本地没有记录到资料名，无法复查；请到笔记本里人工核对')
+    src = _str_fields(rec.get("source"))
+    name = src.get("name", "")
+    if not _in_notebook(name, notebook):
+        raise BridgeError('本地没有匹配的资料名，无法复查；请到笔记本里人工核对')
     delivery_id = str(rec.get('delivery_id') or '')
     if transport is None:
         token, origin = load_token()
@@ -969,12 +1004,10 @@ def confirm_source(council, tid: str, notebook: str,
     probe: dict = {}
     probe_error = ''
     try:
-        probe = _parse_source(transport.call('get_source', {'name': name}))
-        if probe.pop("__bad_state__", False):
-            raise ValueError('远端返回的 state 不是字符串')
+        probe = _probe_source(transport, name)
     except Exception as exc:
         # 探测本身就失败了：远端状态未知，既不能沿用 sent，更不能升成 readable。
-        probe_error = '%s: %s' % (exc.__class__.__name__, str(exc)[:200])
+        probe_error = type(exc).__name__
 
     remote = _state_str(probe.get('state'))
     prev_state = str(rec.get('state') or '')
@@ -983,17 +1016,9 @@ def confirm_source(council, tid: str, notebook: str,
         # 在途、未知、已受理的记录才降级为待核对。
         state = (prev_state if prev_state in (STATE_READABLE, STATE_FAILED)
                  else STATE_UNKNOWN)
-    elif remote == 'ACTIVE':
-        state = STATE_READABLE
-    elif remote == 'FAILED':
-        state = STATE_FAILED
-    elif not remote:
-        # 什么都没解析到：不能当成「还在处理」，更不能再算可读。
-        state = STATE_UNKNOWN
     else:
-        state = STATE_SENT
+        state = _REMOTE_STATES[remote]
 
-    src = dict(rec.get('source') or {})
     src.update(probe)
     updated = dict(rec)
     updated.update({'state': state, 'remote_state': remote, 'source': src,
@@ -1012,7 +1037,7 @@ def confirm_source(council, tid: str, notebook: str,
         return out
     out = dict(updated, applied=True)
     if probe_error:
-        out.update({'needs_review': state == STATE_UNKNOWN, 'failed': False,
+        out.update({'needs_review': True, 'failed': False,
                     'reason': '状态探测失败，无法确认远端是否可读；稍后再查或人工核对'})
     return out
 
@@ -1049,12 +1074,12 @@ def exit_code_for_record(rec: dict) -> int:
     """
     if not isinstance(rec, dict):
         return EXIT_OK
-    if rec.get('stale'):
+    if rec.get('stale') or rec.get('probe_error'):
         return EXIT_NEEDS_REVIEW
     state = str(rec.get('state') or '')
     if state == STATE_FAILED:
         return EXIT_FAILED
-    if state in (STATE_UNKNOWN, STATE_PENDING):
+    if rec and state not in (STATE_SENT, STATE_READABLE):
         return EXIT_NEEDS_REVIEW
     return EXIT_OK
 
@@ -1077,28 +1102,26 @@ def _parse_source(result: dict) -> dict:
     优先 structuredContent（官方示例的形状），再退回 text 块；两者都没有
     就返回空 —— 调用方据此判「待核对」，不会把空响应当成功。
     """
-    if not isinstance(result, dict):
+    if not isinstance(result, dict) or result.get("isError") or result.get("error"):
         return {}
-    sc = result.get("structuredContent")
-    if isinstance(sc, dict):
-        cand = sc.get("source") if isinstance(sc.get("source"), dict) else sc
-        out = _str_fields(cand) or _str_fields(sc)
-        if out:
-            return out
-    raw = _text_of(result)
-    if not raw:
-        return {}
-    try:
-        payload = json.loads(raw)
-    except ValueError:
-        # 服务端也可能回一行「Created source notebooks/x/sources/y」之类纯文本。
-        return {"raw": raw[:160]}
-    if not isinstance(payload, dict):
-        return {"raw": raw[:160]}
-    out = _str_fields(payload)
-    if not out:
-        out["raw"] = raw[:160]
-    return out
+    source = {}
+    for obj in _result_objects(result):
+        candidate = obj.get("source", obj)
+        if not isinstance(candidate, dict) or ("source" in obj and obj.get("error")):
+            return {}
+        # Source 本身可携带处理失败的 google.rpc.Status；只采纳 FAILED，
+        # 不保存其中的 message/details。ACTIVE 与错误并存则不算成功。
+        if candidate.get("error") and _state_str(candidate.get("state")) != "FAILED":
+            return {}
+        fields = _str_fields(candidate)
+        if fields.get("__bad_state__"):
+            return fields
+        if not source:
+            source = fields
+        elif any(k in fields and fields[k] != source.get(k) for k in ("name", "state")):
+            # 不能从两份互相矛盾的回执中挑一份报告成功。
+            return {}
+    return source
 
 
 _SOURCE_STR_FIELDS = ("name", "displayName", "state", "mimeType")

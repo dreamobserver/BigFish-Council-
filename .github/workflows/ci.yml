@@ -80,6 +80,9 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python tools/selfcheck.py
 
+      - name: Notebook delivery via local HTTP
+        run: python tools/notebook_loopback.py
+
       - name: GUI smoke
         env:
           QT_QPA_PLATFORM: offscreen

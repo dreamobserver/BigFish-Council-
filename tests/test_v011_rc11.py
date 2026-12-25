@@ -55,7 +55,7 @@ class FakeTransport:
         if self.fail:
             raise self.fail
         body = json.dumps({
-            "name": NBOOK + "/sources/src-1",
+            "name": arguments["parent"] + "/sources/src-1",
             "displayName": arguments["source"]["displayName"],
             "state": "PROCESSING",
             "mimeType": "text/markdown",
@@ -305,6 +305,8 @@ class TestLimits(Base):
         task = self.task()
         with self.assertRaises(NB.BridgeError):
             NB.feed_task(self.c, task["id"], "abc123", transport=FakeTransport())
+        with self.assertRaises(NB.BridgeError):
+            NB.plan_feed(self.c, task["id"], NBOOK + "/sources/s1")
 
     def test_max_chars_floor_guards_tiny_values(self):
         os.environ[NB.ENV_MAX_CHARS] = "10"

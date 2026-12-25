@@ -542,7 +542,7 @@ class NotebookFeedDialog(QDialog):
                 tip = ("同版本已经喂过、内容指纹一致，发送会直接跳过（不会重复上传）。")
             else:
                 tip = ("上一次投递结果未知（远端可能已经建了资料）。先到笔记本里核对，"
-                       "确认没有再加 --force，或用「强制重发」按钮。")
+                       "确认没有重复资料后再决定是否重发。本次确认仅生效一次。")
             same = QLabel(tip)
             same.setObjectName("Dim")
             lay.addWidget(same)
@@ -573,11 +573,11 @@ class NotebookFeedDialog(QDialog):
         self.sent = out
         if not isinstance(out, dict):
             self.status.setText("结果不明：%r" % (out,))
+        elif out.get("stale"):
+            self.status.setText("结果作废：" + str(out.get("reason") or ""))
         elif out.get("failed"):
             self.status.setText(
                 "失败（没有发出可用资料）：" + str(out.get("reason") or ""))
-        elif out.get("stale"):
-            self.status.setText("结果作废：" + str(out.get("reason") or ""))
         elif out.get("needs_review"):
             self.status.setText(
                 "待核对（不能当作已发送）：" + str(out.get("reason") or ""))
@@ -597,6 +597,7 @@ class NotebookFeedDialog(QDialog):
     def _send(self):
         self.btn_send.setEnabled(False)
         self.status.setText("正在检查接口…")
+        force, self.force = self.force, False
         # 联网全部放后台线程：走代理时一次探测 + 一次上传可能二十秒，
         # 卡在 UI 线程里整个窗口会假死。结果通过 signal 回主线程更新。
         def work():
@@ -612,7 +613,7 @@ class NotebookFeedDialog(QDialog):
                                         self.markdown,           # 冻结稿，不重读库
                                         version=self.plan["version"],
                                         scrubbed=self.plan["scrubbed"],
-                                        force=self.force)
+                                        force=force, force_base=self.plan["last"] if force else None)
             except NB.BridgeError as exc:
                 self.failed.emit(str(exc))
                 return
