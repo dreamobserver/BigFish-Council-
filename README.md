@@ -5,7 +5,20 @@ Windows 本地控制中心 + Tailscale 私网 + VPS DSH 执行器。
 
 全程不开放任何公网端口，不使用 Tailscale Funnel。
 
-> **rc13 只修三件事，全是「投递失败之后」的问题；没有加任何功能。**
+### PR #3 后续开发版（未发布）
+
+Notebook 确认框只发送当前预览稿。命令行的 `notebook-feed --dry-run` 输出完整正文，正式发送可用
+`--expect-sha256` 指定这次预览的指纹。稿件改变时即使带 `--force` 也会停止。
+预览中可能包含任务与评审内容，请勿把完整输出贴到公共日志。
+
+- [变更、验收方法与已知限制](docs/RC13-WINDOWS-VERIFY.md)
+- 完全在本机验证投递可运行 `python tools/notebook_loopback.py`。该脚本使用临时数据库和回环 HTTP 服务，不需要 Google 账号。
+- Windows 打包后可运行 `python tools/exe_smoke.py` 检查两个程序入口。保留整个 `dist/BigFishCouncil` 目录，单独复制 exe 无法运行。
+- 有令牌的 Google 实际投递尚未验证。远端工具清单可用只说明握手成功。
+
+### 原始 rc13 发布记录
+
+> **rc13 发布时只修三件事，集中在投递失败后的处理。**
 > 不加新功能，不改 schema（仍 v4），数据库不需要迁移。
 >
 > | 问题 | rc12 的表现 | rc13 的处置 |
@@ -161,7 +174,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe tools\selfcheck.py    # 16 项自检
 ```
 
-打包成 exe（可选）：见 `build.ps1`（**本轮未在 Windows 上验证过产物**）。
+打包成 exe（可选）见 `build.ps1`。本分支已验证 Windows 产物的无界面及 Qt 离屏启动，尚未进行桌面交互验收。
 
 ### 3.2 启动
 
