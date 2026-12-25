@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 from . import APP_NAME_CN, __version__, state as S
 from .backup import export_bundle, inspect_bundle
 from .config import DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Settings
-from .core import Council, CouncilError
+from .core import Council, CouncilError, INBOX_GROUPS
 from .runtime import open_council
 from . import notebook_bridge as NB
 
@@ -33,6 +33,7 @@ QFrame#Card { background: #1c1f26; border: 1px solid #262a33; border-radius: 10p
 QLabel#H1 { font-size: 20px; font-weight: 600; }
 QLabel#H2 { font-size: 15px; font-weight: 600; color: #f2f4f8; }
 QLabel#Dim { color: #98a0b0; }
+QFrame#Card QLabel { background: transparent; }
 QLabel#Pill { border-radius: 9px; padding: 2px 10px; background: #232833; color: #b9c2d4; }
 QListWidget { background: #15181e; border: 1px solid #262a33; border-radius: 8px; outline: none; }
 QListWidget::item { padding: 9px 10px; border-bottom: 1px solid #1f232b; }
@@ -225,7 +226,11 @@ class OverviewPage(QWidget):
         grid = QHBoxLayout()
         grid.setSpacing(12)
         self.counters: dict[str, QLabel] = {}
-        for key, title in (("active", "执行中"), ("waiting", "等待审批"), ("blocked", "已阻断")):
+        sections = (("active", "执行中"), ("waiting", "待审批"),
+                    ("submitted", "待验收"), ("blocked", "已阻断"))
+        colors = {"active": "#62baf1", "waiting": "#f1b46d",
+                  "submitted": "#bb9bff", "blocked": "#ff8989"}
+        for key, title in sections:
             c = card()
             cl = QVBoxLayout(c)
             cl.setContentsMargins(16, 12, 16, 12)
@@ -233,6 +238,7 @@ class OverviewPage(QWidget):
             h.setObjectName("Dim")
             v = QLabel("0")
             v.setObjectName("H1")
+            v.setStyleSheet(f"color: {colors[key]}; font-size: 25px;")
             cl.addWidget(h)
             cl.addWidget(v)
             self.counters[key] = v
@@ -241,18 +247,26 @@ class OverviewPage(QWidget):
 
         lists = QHBoxLayout()
         lists.setSpacing(12)
-        for key, title in (("active", "当前任务"), ("waiting", "等待审批"), ("blocked", "阻断任务")):
+        for key, title in sections:
             c = card()
             cl = QVBoxLayout(c)
             cl.setContentsMargins(14, 12, 14, 12)
-            h = QLabel(title)
-            h.setObjectName("H2")
+            h = QLabel(title + "  ·  最近更新")
+            h.setObjectName("Dim")
             cl.addWidget(h)
             lw = QListWidget()
             lw.setFrameShape(QFrame.NoFrame)
+            lw.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            lw.setTextElideMode(Qt.ElideRight)
             lw.setMinimumHeight(140)
             self.counters[key + "_list"] = lw
             cl.addWidget(lw)
+            if key in INBOX_GROUPS:
+                lw.itemActivated.connect(
+                    lambda item, k=key: self.open_queue(k, item.data(Qt.UserRole)))
+                button = QPushButton("查看全部" + title)
+                button.clicked.connect(lambda _=False, k=key: self.open_queue(k))
+                cl.addWidget(button)
             lists.addWidget(c)
         lay.addLayout(lists, 1)
 
@@ -260,30 +274,34 @@ class OverviewPage(QWidget):
         self.review_state.setObjectName("Dim")
         lay.addWidget(self.review_state)
 
+    def open_queue(self, group, tid=None):
+        self.win.goto("approval")
+        self.win.pages["approval"].show_group(group, tid)
+
     def refresh(self):
         ov = self.win.council.overview()
-        self.counters["active"].setText(str(len(ov["active"])))
-        self.counters["waiting"].setText(str(len(ov["waiting_approval"])))
-        self.counters["blocked"].setText(str(len(ov["blocked"])))
+        for key, states in {"active": S.RUNNING_STATES, **INBOX_GROUPS}.items():
+            self.counters[key].setText(str(sum(ov["counts"].get(s, 0) for s in states)))
         for key, items in (("active", ov["active"]), ("waiting", ov["waiting_approval"]),
+                           ("submitted", ov["submitted"]),
                            ("blocked", ov["blocked"])):
             lw: QListWidget = self.counters[key + "_list"]
             lw.clear()
             if not items:
                 it = QListWidgetItem("（暂无）")
+                it.setFlags(Qt.NoItemFlags)
                 it.setForeground(QColor("#5d6472"))
                 lw.addItem(it)
             for t in items:
-                lw.addItem(QListWidgetItem(f"{t['title']}  ·  v{t['current_version']}"))
+                it = QListWidgetItem(f"{t['title']}  ·  v{t['current_version']}")
+                it.setData(Qt.UserRole, t["id"])
+                it.setToolTip(t["id"])
+                lw.addItem(it)
         on = self.win.server_running
         self.conn_label.setText(f"DSH 连接：{'本地 API 已监听' if on else '本地 API 未启动'}")
         self.conn_label.setStyleSheet(f"color: {'#3f9a63' if on else '#8b93a3'}")
-        votes = 0
-        for t in self.win.council.list_tasks():
-            votes += len([r for r in self.win.council.reviews(t["id"], t["current_version"])
-                          if r["kind"] == "vote"])
-        self.review_state.setText(
-            f"ChatGPT / Gemini：当前版本正式投票 {votes} 条（人工导入）")
+        votes = self.win.council.current_vote_count()
+        self.review_state.setText(f"当前版本有效投票 {votes} 张    ·    每栏最多预览 5 条任务")
 
 
 # --------------------------------------------------------------------- 任务列表
@@ -941,139 +959,291 @@ class CouncilPage(QWidget):
 
 # --------------------------------------------------------------------- 人类审批
 class ApprovalPage(QWidget):
+    """按任务、版本和执行批次核对证据。定时刷新不能替用户选择另一份结果。"""
+
     def __init__(self, win: "MainWindow"):
         super().__init__()
         self.win = win
+        self.current = self.loaded_version = self.stamp = None
+        self.page = 1
+        self._rows = None
+        self._drafts = {}
+        self._epoch = win.council.db.restore_epoch()
+
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 18)
-        h = QLabel("人类审批")
-        h.setObjectName("H1")
-        lay.addWidget(h)
-        warn = QLabel("审批只能在这个本地窗口完成。远程接口未注册任何审批工具，模型无法代替人类批准。")
-        warn.setObjectName("Dim")
-        warn.setWordWrap(True)
-        lay.addWidget(warn)
+        head = QHBoxLayout()
+        title = QLabel("人类审批")
+        title.setObjectName("H1")
+        head.addWidget(title)
+        head.addStretch()
+        hint = QLabel("仅限本机操作    ·    审批后可派工，验收后才完成")
+        hint.setObjectName("Dim")
+        head.addWidget(hint)
+        lay.addLayout(head)
 
-        body = QHBoxLayout()
-        body.setSpacing(12)
+        body = QSplitter(Qt.Horizontal)
+        body.setHandleWidth(10)
         left = card()
         ll = QVBoxLayout(left)
-        ll.setContentsMargins(14, 12, 14, 12)
-        ll.addWidget(QLabel("待审批 / 已阻断任务"))
+        ll.setContentsMargins(12, 14, 12, 12)
+        self.group = QComboBox()
+        for name, key in (("全部待办", ""), ("待审批", "waiting"),
+                          ("待验收", "submitted"), ("已阻断", "blocked")):
+            self.group.addItem(name, key)
+        ll.addWidget(self.group)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索标题、目标或任务 ID")
+        self.search.setClearButtonEnabled(True)
+        ll.addWidget(self.search)
         self.list = QListWidget()
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.setTextElideMode(Qt.ElideRight)
         self.list.currentItemChanged.connect(self.on_pick)
         ll.addWidget(self.list, 1)
-        body.addWidget(left, 1)
+        pager = QHBoxLayout()
+        self.prev = QPushButton("上一页")
+        self.next = QPushButton("下一页")
+        self.page_label = QLabel()
+        self.page_label.setObjectName("Dim")
+        pager.addWidget(self.prev)
+        pager.addWidget(self.page_label, 1, Qt.AlignCenter)
+        pager.addWidget(self.next)
+        ll.addLayout(pager)
+        body.addWidget(left)
 
         right = card()
         rl = QVBoxLayout(right)
-        rl.setContentsMargins(14, 12, 14, 12)
-        self.head = QLabel("选择左侧任务")
+        rl.setContentsMargins(16, 14, 16, 14)
+        self.head = QLabel()
         self.head.setObjectName("H2")
-        rl.addWidget(self.head)
-        form = QFormLayout()
-        self.f_goal = QLabel("—"); self.f_scope = QLabel("—"); self.f_risk = QLabel("—")
-        self.f_review = QLabel("—")
-        for w in (self.f_goal, self.f_scope, self.f_risk, self.f_review):
-            w.setWordWrap(True)
-        form.addRow("任务目标", self.f_goal)
-        form.addRow("修改范围", self.f_scope)
-        form.addRow("风险等级", self.f_risk)
-        form.addRow("双模型审查", self.f_review)
-        rl.addLayout(form)
-        rl.addWidget(QLabel("最终 Prompt（原样下发）"))
-        self.prompt = QPlainTextEdit()
-        self.prompt.setReadOnly(True)
-        rl.addWidget(self.prompt, 1)
+        self.head.setWordWrap(True)
+        self.head.setMaximumHeight(56)
+        self.info = QLabel()
+        self.info.setObjectName("Dim")
+        self.info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.info.setWordWrap(True)
+        self.f_review = QLabel()
+        for label in (self.head, self.info, self.f_review):
+            label.setTextFormat(Qt.PlainText)
+            rl.addWidget(label)
+
+        self.tabs = QTabWidget()
+        for key, label in (("summary", "概况"), ("prompt", "Prompt"), ("reviews", "审查"),
+                           ("tests", "测试"), ("diff", "差异"), ("log", "日志")):
+            editor = QPlainTextEdit()
+            editor.setReadOnly(True)
+            editor.setAccessibleName(label)
+            editor.setStyleSheet("QPlainTextEdit { padding: 12px; }")
+            if key == "diff":
+                editor.setLineWrapMode(QPlainTextEdit.NoWrap)
+            self.tabs.addTab(editor, label)
+            setattr(self, key, editor)
+        rl.addWidget(self.tabs, 1)
         self.note = QLineEdit()
-        self.note.setPlaceholderText("审批备注（可选）")
+        self.note.setPlaceholderText("本次决定的备注（可选）")
         rl.addWidget(self.note)
         row = QHBoxLayout()
         self.b_ok = QPushButton("批准并派工")
         self.b_ok.setObjectName("Primary")
-        self.b_ok.clicked.connect(lambda: self.decide("approve"))
         self.b_back = QPushButton("退回修改")
-        self.b_back.clicked.connect(lambda: self.decide("return"))
         self.b_no = QPushButton("拒绝")
         self.b_no.setObjectName("Danger")
-        self.b_no.clicked.connect(lambda: self.decide("reject"))
         self.b_done = QPushButton("验收通过")
+        self.b_done.setObjectName("Primary")
+        self.b_fail = QPushButton("退回重做")
+        self.b_ok.clicked.connect(lambda: self.decide("approve"))
+        self.b_back.clicked.connect(lambda: self.decide("return"))
+        self.b_no.clicked.connect(lambda: self.decide("reject"))
         self.b_done.clicked.connect(lambda: self.verify(True))
-        self.b_fail = QPushButton("验收不通过")
         self.b_fail.clicked.connect(lambda: self.verify(False))
-        for b in (self.b_ok, self.b_back, self.b_no, self.b_done, self.b_fail):
-            row.addWidget(b)
+        self.actions = (self.b_ok, self.b_back, self.b_no, self.b_done, self.b_fail)
+        row.addStretch()
+        for button in self.actions:
+            row.addWidget(button)
         rl.addLayout(row)
-        body.addWidget(right, 2)
-        lay.addLayout(body, 1)
-        self.current = None
+        body.addWidget(right)
+        body.setChildrenCollapsible(False)
+        body.setSizes([310, 650])
+        lay.addWidget(body, 1)
+
+        self.group.currentIndexChanged.connect(self.reset_page)
+        self.search.textChanged.connect(self.reset_page)
+        self.prev.clicked.connect(lambda: self.change_page(-1))
+        self.next.clicked.connect(lambda: self.change_page(1))
+        self.clear_detail()
+
+    def show_group(self, group, tid=None):
+        self.group.blockSignals(True)
+        self.group.setCurrentIndex(self.group.findData(group))
+        self.group.blockSignals(False)
+        self.search.clear()
+        self.page = 1
+        self.refresh()
+        if tid:
+            for i in range(self.list.count()):
+                if self.list.item(i).data(Qt.UserRole) == tid:
+                    self.list.setCurrentRow(i)
+                    return
+            self.list.setCurrentRow(-1)
+            self.clear_detail("该任务已移出当前页，请重新查找")
+
+    def reset_page(self):
+        self.page = 1
+        self.refresh()
+
+    def change_page(self, delta):
+        self.page += delta
+        self.refresh()
+
+    def clear_detail(self, message="选择左侧任务，查看本次决定的依据"):
+        if self.stamp and self.note.text():
+            self._drafts[self.stamp] = self.note.text()
+        self.current = self.loaded_version = self.stamp = None
+        self.head.setText(message)
+        self.info.clear()
+        self.f_review.clear()
+        self.note.clear()
+        self.note.setEnabled(False)
+        for i in range(self.tabs.count()):
+            self.tabs.widget(i).clear()
+        self.tabs.setCurrentIndex(0)
+        self.tabs.setEnabled(False)
+        for editor in (self.tests, self.diff, self.log):
+            self.tabs.setTabVisible(self.tabs.indexOf(editor), False)
+        for button in self.actions:
+            button.setEnabled(False)
+            button.hide()
 
     def refresh(self):
-        self.list.clear()
-        # RC10-P0-3：原来取全量 200 条再在内存里过滤，草稿一多就把真正
-        # 待审批的那条挤出窗口，页面显示「暂无待办」而数据库里明明有。
-        # list_tasks 本身就支持 statuses 过滤，交给 SQL 做。
-        rows = self.win.council.list_tasks(
-            statuses={S.PENDING_APPROVAL, S.REVIEW_PASSED, S.BLOCKED, S.SUBMITTED})
-        for t in rows:
-            it = QListWidgetItem(f"{t['title']}\n{S.label(t['status'])} · v{t['current_version']}")
-            it.setData(Qt.UserRole, t["id"])
-            it.setForeground(QColor(STATUS_TONE.get(t["status"], "#e6e8ee")))
-            self.list.addItem(it)
-        if not rows:
-            it = QListWidgetItem("（暂无待办）")
-            it.setForeground(QColor("#5d6472"))
-            self.list.addItem(it)
+        council = self.win.council
+        epoch = council.db.restore_epoch()
+        if epoch != self._epoch:
+            self.clear_detail("数据已恢复，请重新选择任务")
+            self._drafts.clear()
+            self._epoch = epoch
+            self._rows = None
 
-    def on_pick(self, cur, _p):
-        if cur is None:
-            return
-        tid = cur.data(Qt.UserRole)
+        result = council.approval_queue(self.group.currentData(), self.search.text(), self.page)
+        rows = result["rows"]
+        self.page = result["page"]
+        self.page_label.setText(f"{self.page} / {result['pages']}  ·  {result['total']} 项")
+        self.prev.setEnabled(self.page > 1)
+        self.next.setEnabled(self.page < result["pages"])
+        if rows != self._rows:
+            self._rows = rows
+            self.list.blockSignals(True)
+            try:
+                self.list.clear()
+                for t in rows:
+                    risk = {"low": "低", "medium": "中", "high": "高"}.get(t["risk"], t["risk"])
+                    it = QListWidgetItem(f"{t['title']}\n{S.label(t['status'])}  ·  v{t['current_version']}  ·  {risk}风险")
+                    it.setToolTip(t["id"])
+                    it.setData(Qt.UserRole, t["id"])
+                    it.setForeground(QColor(STATUS_TONE.get(t["status"], "#e6e8ee")))
+                    self.list.addItem(it)
+                    if self.current == t["id"]:
+                        self.list.setCurrentItem(it)
+                if not rows:
+                    empty = QListWidgetItem("没有匹配的任务" if self.search.text().strip() else "暂无待办")
+                    empty.setFlags(Qt.NoItemFlags)
+                    self.list.addItem(empty)
+            finally:
+                self.list.blockSignals(False)
+        if self.current:
+            if self.list.currentItem() is None:
+                self.clear_detail()
+            elif council.decision_stamp(self.current) != self.stamp:
+                self.list.setCurrentRow(-1)
+                self.clear_detail("任务或审查内容已更新，请重新选择")
+
+    def on_pick(self, cur, _prev):
+        self.clear_detail()
+        tid = cur.data(Qt.UserRole) if cur else None
         if not tid:
             return
-        self.current = tid
-        t = self.win.council.get_task(tid)
-        self.loaded_version = t["current_version"]
-        self.head.setText(f"{t['title']}　·　{S.label(t['status'])}　·　v{t['current_version']}")
-        self.f_goal.setText(t["goal"] or "—")
-        self.f_scope.setText(t["scope"] or "—")
-        self.f_risk.setText({"low": "低", "medium": "中", "high": "高"}.get(t["risk"], t["risk"]))
-        self.f_review.setText(self.win.council.votes_text(tid, t["current_version"]))
+        try:
+            t = self.win.council.approval_detail(tid)
+        except CouncilError as exc:
+            self.head.setText(str(exc))
+            return
+        self.stamp = stamp = t["stamp"]
+        self.current, self.loaded_version = tid, stamp.version
+        self.head.setText(t["title"])
+        self.info.setStyleSheet("color: " + STATUS_TONE[stamp.status] + ";")
+        self.info.setText(f"{S.label(stamp.status)}    ·    v{stamp.version}    ·    {tid}")
+        self.f_review.setText(t["votes"].replace("=approve", " 赞成").replace("=reject", " 反对"))
+        self.tabs.setEnabled(True)
+        evidence = t["evidence"]
+        risk = {"low": "低", "medium": "中", "high": "高"}.get(t["risk"], t["risk"])
+        lines = [f"风险等级    {risk}"]
+        if stamp.status == S.BLOCKED:
+            lines.append("阻断原因\n" + (t["blocked_reason"] or "请先核实执行副作用，不可直接验收通过。"))
+        if stamp.run_id:
+            lines.append("执行批次    " + stamp.run_id)
+            parts = [title for key, title in (("tests", "测试"), ("diff", "差异"), ("log", "日志"))
+                     if evidence.get(key)]
+            lines.append("已回传    " + ("、".join(parts) or "未附测试、差异或日志"))
+            lines.append("执行器说明\n" + (evidence.get("note") or "未提供"))
+        lines.extend(["任务目标\n" + (t["goal"] or "—"), "修改范围\n" + (t["scope"] or "—")])
+        if len(t["title"]) > 36:
+            lines.insert(0, "完整标题\n" + t["title"])
+        self.summary.setPlainText("\n\n".join(lines))
         self.prompt.setPlainText(t["prompt"] or "（空）")
-        can_approve = t["status"] in (S.PENDING_APPROVAL, S.REVIEW_PASSED)
-        self.b_ok.setEnabled(can_approve)
-        self.b_back.setEnabled(can_approve or t["status"] == S.IN_REVIEW)
-        self.b_no.setEnabled(can_approve)
-        self.b_done.setEnabled(t["status"] == S.SUBMITTED)
-        self.b_fail.setEnabled(t["status"] in (S.SUBMITTED, S.BLOCKED))
+        reviews = []
+        for r in t["reviews"]:
+            kind = "评论" if r["kind"] != "vote" else {"approve": "赞成", "reject": "反对"}.get(r["verdict"], "投票")
+            label = f"{r['model_label']}  ·  {kind}" + ("  ·  已撤销" if r["revoked"] else "")
+            reviews.append(label + "\n" + (r["content"] or "（无正文）"))
+        self.reviews.setPlainText("\n\n".join(reviews) or "本版本没有审查记录")
+        for editor, kind in ((self.tests, "tests"), (self.diff, "diff"), (self.log, "log")):
+            self.tabs.setTabVisible(self.tabs.indexOf(editor), bool(stamp.run_id))
+            editor.setPlainText(evidence.get(kind) or "本次执行未提供此项")
+        self.tabs.setCurrentIndex(0)
+        self.note.setEnabled(True)
+        self.note.setText(self._drafts.pop(stamp, ""))
+        approving = stamp.status in INBOX_GROUPS["waiting"]
+        for button in (self.b_ok, self.b_back, self.b_no):
+            button.setVisible(approving)
+            button.setEnabled(approving)
+        self.b_done.setVisible(stamp.status == S.SUBMITTED)
+        self.b_done.setEnabled(stamp.status == S.SUBMITTED and bool(stamp.run_id))
+        self.b_fail.setVisible(not approving)
+        self.b_fail.setEnabled(not approving)
 
     def decide(self, decision: str):
-        if not self.current:
+        stamp = self.stamp
+        if not stamp or stamp.status not in INBOX_GROUPS["waiting"]:
             return
+        note = self.note.text()
         if decision == "approve":
             ok = QMessageBox.question(self, "确认批准",
-                                      "批准后该任务将可被 DSH 执行器领取并执行。确认？")
-            if ok != QMessageBox.Yes:
+                                      f"批准 {stamp.task_id} 的 v{stamp.version} 后，DSH 即可领取。继续吗？",
+                                      QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ok != QMessageBox.Yes or self.stamp != stamp:
                 return
         try:
-            # v0.1.1：带上打开页面时看到的版本号，中途被改就拒绝（P0-2）
-            self.win.council.approve(self.current, decision, self.note.text(),
-                                     expected_version=self.loaded_version)
+            self.win.council.approve(stamp.task_id, decision, note,
+                                     expected_version=stamp.version, expected_stamp=stamp)
         except CouncilError as e:
+            self.refresh()
             QMessageBox.warning(self, "审批被拒绝", str(e))
             return
+        self.note.clear()
         self.win.refresh_all()
 
     def verify(self, accept: bool):
-        if not self.current:
+        stamp = self.stamp
+        if not stamp or not (self.b_done if accept else self.b_fail).isEnabled():
             return
         try:
-            self.win.council.verify(self.current, accept, self.note.text())
+            self.win.council.verify(stamp.task_id, accept, self.note.text(), expected_stamp=stamp)
         except CouncilError as e:
+            self.refresh()
             QMessageBox.warning(self, "验收失败", str(e))
             return
+        self.note.clear()
         self.win.refresh_all()
-
 
 # --------------------------------------------------------------------- 执行监控
 class MonitorPage(QWidget):
@@ -1491,7 +1661,7 @@ class MainWindow(QMainWindow):
             return
         self.pages["overview"].refresh()
         cur = self.stack.currentWidget()
-        if hasattr(cur, "refresh") and cur is not self.pages["tasks"]:
+        if hasattr(cur, "refresh") and cur not in (self.pages["tasks"], self.pages["overview"]):
             cur.refresh()
 
     def refresh_all(self):

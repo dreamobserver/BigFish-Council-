@@ -89,6 +89,7 @@ if (-not (Test-Path $exe)) {
 Write-Host "== 4/4 收尾 ==" -ForegroundColor Cyan
 Copy-Item README.md dist\BigFishCouncil\ -Force -ErrorAction SilentlyContinue
 Copy-Item tools\bfc-proxy.mjs dist\BigFishCouncil\ -Force -ErrorAction SilentlyContinue
+Copy-Item -LiteralPath "tools\Try-Inbox.cmd" -Destination "dist\BigFishCouncil\Try-Inbox.cmd" -Force
 
 Write-Host ""
 Write-Host "完成： $exe" -ForegroundColor Green

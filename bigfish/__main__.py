@@ -12,11 +12,17 @@ import sys
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="bigfish", description="大肥鱼议事厅")
     p.add_argument("--headless", action="store_true", help="只启动本地 API，不启动 GUI")
+    p.add_argument("--demo-inbox", action="store_true", help="打开独立审批演示，不启动服务、不读取正式库")
     p.add_argument("--data-dir", default=None)
     p.add_argument("--port", type=int, default=None)
     p.add_argument("--host", default=None)
     p.add_argument("--no-watchdog", action="store_true", help="不启动后台看门狗（仅调试用）")
     a = p.parse_args(argv)
+    if a.demo_inbox:
+        if a.headless or a.data_dir is not None or a.host is not None or a.port is not None:
+            p.error("审批演示不接受服务或数据目录参数")
+        from .inbox_demo import run_demo
+        return run_demo()
 
     from .config import Settings
     from .db import DatabaseVersionError

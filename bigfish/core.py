@@ -16,7 +16,7 @@ from __future__ import annotations
 import threading
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import roles as R
 from . import state as S
@@ -40,6 +40,25 @@ VERDICTS = ("approve", "reject", "comment")
 SUBMIT_STATUSES = ("completed", "failed", "blocked", "cancelled")
 
 MAX_PARALLEL_PER_EXECUTOR = 4
+
+INBOX_GROUPS = {
+    "waiting": (S.PENDING_APPROVAL, S.REVIEW_PASSED),
+    "submitted": (S.SUBMITTED,),
+    "blocked": (S.BLOCKED,),
+}
+INBOX_STATES = tuple(s for states in INBOX_GROUPS.values() for s in states)
+
+
+class DecisionStamp(NamedTuple):
+    """本地窗口正在查看的那一次审批或验收，不作为远端授权凭据。"""
+    task_id: str
+    version: int
+    status: str
+    updated_at: float
+    epoch: int
+    review_id: int
+    revoked: int
+    run_id: str | None
 
 
 class CouncilError(RuntimeError):
@@ -706,8 +725,58 @@ class Council:
         return result
 
     # ------------------------------------------------------------------ 人类审批
+    def approval_queue(self, group: str = "", keyword: str = "", page: int = 1,
+                       page_size: int = 40) -> dict:
+        """仅查待办摘要。先在库内过滤，再按固定次序分页，不读 Prompt、日志和执行票。"""
+        if group and group not in INBOX_GROUPS:
+            raise CouncilError("未知待办分类")
+        states = INBOX_GROUPS[group] if group else INBOX_STATES
+        where = " WHERE status IN (" + ",".join("?" for _ in states) + ")"
+        params = list(states)
+        keyword = keyword.strip()
+        if keyword:
+            where += (" AND (instr(lower(title),lower(?)) OR instr(lower(goal),lower(?))"
+                      " OR instr(lower(id),lower(?)))")
+            params.extend([keyword] * 3)
+        total = self.db.one("SELECT count(*) AS n FROM tasks" + where, params)["n"]
+        size = min(max(1, page_size), 100)
+        pages = max(1, (total + size - 1) // size)
+        page = min(max(1, page), pages)
+        rows = self.db.query(
+            "SELECT id,title,status,current_version,risk FROM tasks" + where
+            + " ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+            [*params, size, (page - 1) * size])
+        return {"rows": [dict(r) for r in rows], "total": total, "page": page, "pages": pages}
+
+    def decision_stamp(self, tid: str) -> DecisionStamp | None:
+        """按当前版本定位回传。时间戳相同时用插入顺序区分多次执行。"""
+        row = self.db.one(
+            "SELECT t.id, t.current_version, t.status, t.updated_at,"
+            " COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='restore_epoch'),0),"
+            " COALESCE(MAX(r.id),0), COUNT(r.revoked_at),"
+            " (SELECT id FROM runs WHERE task_id=t.id AND version=t.current_version"
+            " ORDER BY started_at DESC, rowid DESC LIMIT 1)"
+            " FROM tasks t LEFT JOIN reviews r ON r.task_id=t.id AND r.version=t.current_version"
+            " WHERE t.id=? GROUP BY t.id", (tid,))
+        return DecisionStamp(*row) if row else None
+
+    def approval_detail(self, tid: str) -> dict:
+        """只装配当前版本的审查与本次执行证据，拒绝混入并发变更前的内容。"""
+        stamp = self.decision_stamp(tid)
+        if not stamp or stamp.status not in INBOX_STATES:
+            raise CouncilError("该任务已不在待办列表")
+        task = self.db.one("SELECT title,goal,scope,risk,prompt,blocked_reason FROM tasks WHERE id=?",
+                           (tid,))
+        reviews = self.reviews(tid, stamp.version)
+        votes = self.votes_text(tid, stamp.version)
+        evidence = self.artifacts(stamp.run_id) if stamp.run_id else {}
+        if not task or stamp != self.decision_stamp(tid):
+            raise CouncilError("任务已变化，请重新选择")
+        return dict(task, stamp=stamp, reviews=reviews, votes=votes, evidence=evidence)
+
     def approve(self, tid: str, decision: str, note: str = "",
-                actor: str = R.HUMAN_OWNER, expected_version: int | None = None) -> dict:
+                actor: str = R.HUMAN_OWNER, expected_version: int | None = None,
+                *, expected_stamp: DecisionStamp | None = None) -> dict:
         """人类审批：整段收进一个 BEGIN IMMEDIATE 事务，版本条件更新（P0-2）。"""
         if decision not in ("approve", "reject", "return"):
             raise CouncilError("decision 只能是 approve / reject / return")
@@ -721,6 +790,8 @@ class Council:
                 raise CouncilError("任务不存在")
             task = _task_dict(row)
             version = task["current_version"]
+            if expected_stamp is not None and self.decision_stamp(tid) != expected_stamp:
+                raise CouncilError("审批内容已变化，请重新核对后再决定")
             allowed = {S.PENDING_APPROVAL, S.REVIEW_PASSED}
             if decision == "return":
                 allowed |= {S.IN_REVIEW}
@@ -1199,13 +1270,16 @@ class Council:
         return self.submit_result(token, executor, "cancelled", note=note,
                                   idem_key=idem_key)
 
-    def verify(self, tid: str, accept: bool, note: str = "") -> dict:
+    def verify(self, tid: str, accept: bool, note: str = "", *,
+               expected_stamp: DecisionStamp | None = None) -> dict:
         target = S.DONE if accept else S.RETURNED
         with self.db.tx() as c:
             row = c.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
             if row is None:
                 raise CouncilError("任务不存在")
             task = _task_dict(row)
+            if expected_stamp is not None and self.decision_stamp(tid) != expected_stamp:
+                raise CouncilError("验收对象已变化，请重新核对执行结果")
             # D：验收通过只允许 SUBMITTED（执行器真的跑完了）。
             # BLOCKED 是「副作用不明」，只能退回重做或人工作废，
             # 不能靠点一下「通过」把它变成 DONE 掩盖掉。
@@ -1367,21 +1441,33 @@ class Council:
         counts = {r["status"]: r["n"] for r in self.db.query(
             "SELECT status, COUNT(*) AS n FROM tasks GROUP BY status")}
         active = self.db.query(
-            "SELECT * FROM tasks WHERE status IN (?,?,?) ORDER BY updated_at DESC LIMIT 5",
+            "SELECT * FROM tasks WHERE status IN (?,?,?) ORDER BY updated_at DESC,id DESC LIMIT 5",
             (S.DISPATCHED, S.RUNNING, S.CANCELLING))
         waiting = self.db.query(
-            "SELECT * FROM tasks WHERE status=? ORDER BY updated_at DESC LIMIT 5",
-            (S.PENDING_APPROVAL,))
+            "SELECT * FROM tasks WHERE status IN (?,?) ORDER BY updated_at DESC,id DESC LIMIT 5",
+            INBOX_GROUPS["waiting"])
+        submitted = self.db.query(
+            "SELECT * FROM tasks WHERE status=? ORDER BY updated_at DESC,id DESC LIMIT 5",
+            (S.SUBMITTED,))
         blocked = self.db.query(
-            "SELECT * FROM tasks WHERE status=? ORDER BY updated_at DESC LIMIT 5",
+            "SELECT * FROM tasks WHERE status=? ORDER BY updated_at DESC,id DESC LIMIT 5",
             (S.BLOCKED,))
         return {
             "counts": counts,
             "active": [_task_dict(r) for r in active],
             "waiting_approval": [_task_dict(r) for r in waiting],
+            "submitted": [_task_dict(r) for r in submitted],
             "blocked": [_task_dict(r) for r in blocked],
             "total": sum(counts.values()),
         }
+
+    def current_vote_count(self) -> int:
+        """每个任务的当前版本、每个模型只计最新一票，撤票后不回退。"""
+        return self.db.one(
+            "SELECT COUNT(*) AS n FROM reviews WHERE revoked_at IS NULL AND id IN ("
+            " SELECT MAX(r.id) FROM reviews r JOIN tasks t ON t.id=r.task_id"
+            " WHERE r.kind='vote' AND r.version=t.current_version GROUP BY r.task_id,r.model)"
+        )["n"]
 
     def export_bundle(self, path) -> str:
         """一致性备份（走 sqlite3 backup API，见 backup.export_bundle）。"""
